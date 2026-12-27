@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>סימולטור FPV</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; overflow: hidden; background: #9cc4dd; font: 18px/1.5 "Segoe UI", Arial, sans-serif; color: #fff; }
+  canvas { position: fixed; inset: 0; display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; font-weight: 600; text-shadow: 0 0 3px #000, 0 1px 3px #000; }
+  #hud > div { position: absolute; }
+  #hud b { font: 700 22px Consolas, monospace; }
+  #flight { top: 16px; right: 20px; }
+  #laps { top: 16px; left: 20px; }
+  #laps button { display: block; border: 0; padding: 0 6px; margin-inline: -6px; border-radius: 5px; background: none; color: inherit; font: inherit; text-shadow: inherit; pointer-events: auto; cursor: pointer; }
+  #laps button:hover { background: #0005; }
+  #laps button:focus-visible { outline: 2px solid #fff; }
+  #laps [aria-pressed=true] { background: #ffb020; color: #14212b; text-shadow: none; }
+  #laps button + div { margin-top: 14px; }
+  #arrow { top: 14px; left: 50%; transform: translateX(-50%); text-align: center; }
+  #needle { width: 46px; height: 46px; display: block; margin: 0 auto 2px; filter: drop-shadow(0 1px 3px #000); }
+  #hits { top: 118px; left: 0; right: 0; text-align: center; }
+  #hits div { width: fit-content; margin: 0 auto 6px; padding: 3px 16px; border-radius: 16px; background: #14212bd0; animation: hit 1.6s both; }
+  @keyframes hit { 0% { opacity: 0; transform: translateY(8px); } 10%, 70% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+  #keys { bottom: 14px; right: 20px; font-size: 14px; }
+  #notice { top: 28%; left: 0; right: 0; text-align: center; font-size: 26px; }
+  #sticks { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 12px; direction: ltr; }
+  .stick { position: relative; width: 76px; height: 76px; border: 1px solid #fffb; border-radius: 6px; background: #0004; }
+  .stick i { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px; border-radius: 50%; background: #ffb020; }
+  #panel { position: fixed; inset: 0; margin: auto; width: min(560px, 92vw); height: fit-content; padding: 28px; border-radius: 12px; background: #14212be8; }
+  #panel h1 { font-size: 26px; line-height: 1.3; margin-bottom: 10px; }
+  #panel button { margin-top: 18px; padding: 10px 26px; border: 0; border-radius: 8px; background: #ffb020; color: #14212b; font: 700 18px "Segoe UI", Arial, sans-serif; cursor: pointer; }
+  #panel button:disabled { opacity: .4; cursor: default; }
+  #panel button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #axes { display: flex; gap: 8px; margin-top: 18px; direction: ltr; }
+  #axes div { position: relative; flex: 1; height: 54px; background: #fff2; border-radius: 4px; }
+  #axes i { position: absolute; left: 0; right: 0; height: 4px; margin-top: -2px; background: #ffb020; }
+  .goggles #hud { inset: 7% 8%; font-size: 4vh; }
+  .goggles #hud b { font-size: 4.8vh; }
+  .goggles #notice { font-size: 5.5vh; }
+  .goggles :is(#keys, #sticks) { display: none; }
+  [hidden] { display: none !important; }
+  /* Loading screen. The page's main thread is busy meanwhile, so everything that moves is transform or opacity only: the compositor goes on alone. --u is a unit of the drawing, --p how much is loaded */
+  #load { --p: 0; --u: max(.1vh, .056vw); position: fixed; inset: 0; z-index: 5; overflow: hidden; background: linear-gradient(#122c45, #2f6080 18%, #8fabaa 32%, #f0c08a 44%, #ffe0a8 54%); font: 18px/1.5 Rubik, "Segoe UI", Arial, sans-serif; transition: opacity .6s; }
+  #load.done { opacity: 0; pointer-events: none; }
+  #load * { position: absolute; }
+  #load :is(g, path, use, circle, ellipse, rect) { position: static; }
+  #load .strip { left: 0; width: calc(4800 * var(--u)); animation: lRun linear infinite; will-change: transform; }
+  #load .strip svg { left: 0; bottom: 0; width: 100%; }
+  @keyframes lRun { from { transform: translateX(-50%); } to { transform: none; } }
+  #lSun { left: 24%; bottom: calc(520 * var(--u)); width: calc(150 * var(--u)); aspect-ratio: 1; border-radius: 50%; background: #fff6dc; box-shadow: 0 0 calc(60 * var(--u)) calc(30 * var(--u)) #fff0c8b0, 0 0 calc(260 * var(--u)) calc(150 * var(--u)) #ffd98c70; }
+  #lSea { inset: auto 0 0; height: calc(360 * var(--u)); background: linear-gradient(#f0d3a0, #7fb0b2 18%, #2f7288 55%, #17455c); }
+  #lDrone { left: 50%; bottom: calc(388 * var(--u)); width: calc(460 * var(--u)); height: calc(242 * var(--u)); margin-left: calc(-230 * var(--u)); transform: translateX(calc((.5 - var(--p)) * 34vw)); transition: transform .8s ease-out; }
+  #lBob { inset: 0; animation: lBob 2.6s ease-in-out infinite alternate; }
+  @keyframes lBob { from { transform: translateY(5%) rotate(-13deg); } to { transform: translateY(-6%) rotate(-9deg); } }
+  #lDrone svg { inset: 0; overflow: visible; }
+  #lDrone i { width: 34%; aspect-ratio: 1; margin: -17%; transform: scaleY(.3); }
+  #lDrone b { inset: 0; border-radius: 50%; background: conic-gradient(#fff0, #fffd 40deg, #fff2 60deg 120deg, #fffd 160deg, #fff2 180deg 240deg, #fffd 280deg, #fff2 300deg, #fff0); animation: lSpin .31s linear infinite; }
+  @keyframes lSpin { to { transform: rotate(-1turn); } }
+  #load h1 { top: 5vh; right: 5vw; font-size: clamp(38px, 9.5vh, 110px); line-height: 1.1; font-weight: 700; font-style: italic; letter-spacing: -.02em; }
+  #lFoot { inset: auto 5vw 4vh; }
+  #lFoot > * { position: relative; }
+  #lTips { display: grid; padding: 0; list-style: none; font-size: clamp(17px, 3.1vh, 32px); line-height: 1.35; }
+  #lTips li { position: static; grid-area: 1 / 1; align-self: end; opacity: 0; animation: lTip 45s calc((var(--i) - var(--from, 0)) * 5s) infinite; }
+  @keyframes lTip { 0%, 11.1%, to { opacity: 0; } 1%, 10.1% { opacity: 1; } }
+  #lBar { height: 8px; margin: 1.8vh 0 1.1vh; border-radius: 4px; background: #ffffff2e; overflow: hidden; }
+  #lBar i { inset: 0; border-radius: 4px; background: #ffb020; transform: scaleX(var(--p)); transform-origin: right; transition: transform .5s ease-out; }
+  #lFoot > p { display: flex; justify-content: space-between; color: #d5e2ea; font-size: clamp(14px, 2.2vh, 23px); }
+  #lFoot > p * { position: static; }
+  #lError { padding: 20px 24px; border-radius: 8px; background: #10222e; line-height: 1.4; }
+  #lError * { position: static; }
+  #lError h2 { font-size: clamp(22px, 3.6vh, 36px); }
+  #load:not(.failed) #lError, #load.failed :is(#lDrone, #lFoot > :not(#lError)) { display: none; }
+  #load.failed .strip { animation-play-state: paused; }
+  @media (prefers-reduced-motion: reduce) { #load :is(.strip, #lBob, b) { animation: none; } #load :is(#lDrone, #lBar i) { transition: none; } }
+</style>
+</head>
+<body>
+<div id="load">
+  <div id="lSun"></div>
+  <div class="strip" style="bottom: calc(400 * var(--u)); animation-duration: 240s"><svg id="lFar" viewBox="0 0 4800 420"><g id="lFar1"><path fill="#7f9fb0" d="M1060,420 1420 10 1780,420Z"/><path fill="#5d8299" d="M1420 10 1456,100 1402,199 1478,297 1438,420 1780,420Z"/><path fill="#fff3e0" d="M1420 10 1269,182 1323 158 1352 215 1402,199 1456,100Z"/><path fill="#b9d0dc" d="M1420 10 1456,100 1402,199 1463 166 1499 215 1517 162 1571,182Z"/><path fill="#7f9fb0" d="M220,420 560 30 900,420Z"/><path fill="#5d8299" d="M560 30 594,116 543,209 614,303 577,420 900,420Z"/><path fill="#fff3e0" d="M560 30 417,194 468 170 495 225 543,209 594,116Z"/><path fill="#b9d0dc" d="M560 30 594,116 543,209 601 178 635 225 652 174 703,194Z"/><path fill="#7f9fb0" d="M1810,420 2130 70 2450,420Z"/><path fill="#5d8299" d="M2130 70 2162,147 2114,231 2181,315 2146,420 2450,420Z"/><path fill="#fff3e0" d="M2130 70 1996,217 2044 196 2069 245 2114,231 2162,147Z"/><path fill="#b9d0dc" d="M2130 70 2162,147 2114,231 2168 203 2200 245 2216 200 2264,217Z"/><path fill="#7f9fb0" d="M710,420 1010 120 1310,420Z"/><path fill="#5d8299" d="M1010 120 1040,186 995,258 1058,330 1025,420 1310,420Z"/><path fill="#fff3e0" d="M1010 120 884,246 929 228 953 270 995,258 1040,186Z"/><path fill="#b9d0dc" d="M1010 120 1040,186 995,258 1046 234 1076 270 1091 231 1136,246Z"/><path fill="#7f9fb0" d="M1510,420 1800 150 2090,420Z"/><path fill="#5d8299" d="M1800 150 1829,209 1786,274 1846,339 1815,420 2090,420Z"/><path fill="#fff3e0" d="M1800 150 1678,263 1722 247 1745 285 1786,274 1829,209Z"/><path fill="#b9d0dc" d="M1800 150 1829,209 1786,274 1835 253 1864 285 1878 250 1922,263Z"/><path fill="#7f9fb0" d="M-120,420 180 170 480,420Z"/><path fill="#5d8299" d="M180 170 210,225 165,285 228,345 195,420 480,420Z"/><path fill="#fff3e0" d="M180 170 54,275 99 260 123 295 165,285 210,225Z"/><path fill="#b9d0dc" d="M180 170 210,225 165,285 216 265 246 295 261 263 306,275Z"/><path fill="#7f9fb0" d="M1030,420 1230 210 1430,420Z"/><path fill="#5d8299" d="M1230 210 1250,256 1220,307 1262,357 1240,420 1430,420Z"/><path fill="#fff3e0" d="M1230 210 1146,298 1176 286 1192 315 1220,307 1250,256Z"/><path fill="#b9d0dc" d="M1230 210 1250,256 1220,307 1254 290 1274 315 1284 288 1314,298Z"/><path fill="#7f9fb0" d="M620,420 810 220 1000,420Z"/><path fill="#5d8299" d="M810 220 829,264 801,312 840,360 820,420 1000,420Z"/><path fill="#fff3e0" d="M810 220 730,304 759 292 774 320 801,312 829,264Z"/><path fill="#b9d0dc" d="M810 220 829,264 801,312 833 296 852 320 861 294 890,304Z"/><path fill="#7f9fb0" d="M1790,420 1970 230 2150,420Z"/><path fill="#5d8299" d="M1970 230 1988,272 1961,317 1999,363 1979,420 2150,420Z"/><path fill="#fff3e0" d="M1970 230 1894,310 1921 298 1936 325 1961,317 1988,272Z"/><path fill="#b9d0dc" d="M1970 230 1988,272 1961,317 1992 302 2010 325 2019 300 2046,310Z"/><path fill="#7f9fb0" d="M120,420 330 240 540,420Z"/><path fill="#5d8299" d="M330 240 351,280 320,323 364,366 341,420 540,420Z"/><path fill="#fff3e0" d="M330 240 242,316 273 305 290 330 320,323 351,280Z"/><path fill="#b9d0dc" d="M330 240 351,280 320,323 355 308 376 330 387 307 418,316Z"/></g><use href="#lFar1" x="2400"/><use href="#lFar1" x="-2400"/></svg></div>
+  <div class="strip" style="bottom: calc(340 * var(--u)); animation-duration: 120s"><svg id="lHills" viewBox="0 0 4800 260"><g id="lHills1"><path fill="#4c7d88" d="M0 108L60 121L120 124L180 119L240 114L300 113L360 119L420 126L480 128L540 121L600 104L660 81L720 62L780 52L840 54L900 64L960 76L1020 83L1080 84L1140 81L1200 82L1260 90L1320 106L1380 126L1440 141L1500 145L1560 136L1620 119L1680 102L1740 90L1800 86L1860 88L1920 88L1980 83L2040 71L2100 58L2160 49L2220 52L2280 66L2340 88L2400 108h2V260H0ZM10 85l4 14h-1l5 11h-3l6 12H1l6 -12h-3l5 -11h-1ZM46 84l5 17h-2l6 14h-4l7 15H34l7 -15h-4l6 -14h-2ZM71 72l7 23h-2l9 19h-5l10 21H56l10 -21h-5l9 -19h-2ZM105 83l6 19h-2l7 16h-5l8 17H93l8 -17h-5l7 -16h-2ZM142 83l6 19h-2l7 15h-4l8 17H129l8 -17h-4l7 -15h-2ZM173 88l5 16h-2l6 13h-4l7 14H162l7 -14h-4l6 -13h-2ZM215 86l5 15h-2l6 12h-4l6 14H205l6 -14h-4l6 -12h-2ZM249 71l6 20h-2l7 16h-5l8 18H236l8 -18h-5l7 -16h-2ZM295 76l6 18h-2l7 14h-4l8 16H283l8 -16h-4l7 -14h-2ZM321 83l5 16h-2l6 13h-4l7 14H311l7 -14h-4l6 -13h-2ZM364 77l6 20h-2l7 16h-5l8 18H351l8 -18h-5l7 -16h-2ZM403 85l6 19h-2l7 15h-4l8 17H390l8 -17h-4l7 -15h-2ZM433 92l5 17h-2l6 14h-4l7 15H421l7 -15h-4l6 -14h-2ZM477 102l4 14h-1l5 11h-3l6 12H468l6 -12h-3l5 -11h-1ZM506 84l6 20h-2l7 16h-5l8 18H493l8 -18h-5l7 -16h-2ZM549 93l4 14h-1l5 11h-3l6 12H540l6 -12h-3l5 -11h-1ZM583 59l7 24h-3l9 19h-6l10 21H567l10 -21h-6l9 -19h-3ZM620 67l5 15h-1l5 12h-3l6 13H611l6 -13h-3l5 -12h-1ZM660 28l8 24h-3l9 19h-6l10 22H644l10 -22h-6l9 -19h-3ZM693 18l7 24h-3l9 19h-6l10 21H677l10 -21h-6l9 -19h-3ZM717 16l7 22h-2l8 17h-5l9 19H703l9 -19h-5l8 -17h-2ZM762 1l8 24h-3l9 19h-6l10 22H746l10 -22h-6l9 -19h-3ZM794 21l5 15h-2l6 12h-4l6 14H784l6 -14h-4l6 -12h-2ZM838 1l8 24h-3l9 19h-6l10 22H823l10 -22h-6l9 -19h-3ZM881 7l8 25h-3l9 20h-6l10 22H865l10 -22h-6l9 -20h-3ZM926 32l6 18h-2l7 15h-4l8 17H914l8 -17h-4l7 -15h-2ZM957 32l6 20h-2l8 16h-5l9 18H943l9 -18h-5l8 -16h-2ZM982 27l8 24h-3l9 19h-6l10 22H966l10 -22h-6l9 -19h-3ZM1027 48l6 18h-2l6 14h-4l7 16H1016l7 -16h-4l6 -14h-2ZM1074 58l4 14h-1l5 11h-3l6 12H1065l6 -12h-3l5 -11h-1ZM1115 30l8 24h-3l9 19h-6l10 22H1099l10 -22h-6l9 -19h-3ZM1154 36l7 21h-2l8 17h-5l9 19H1140l9 -19h-5l8 -17h-2ZM1191 31l7 23h-2l9 19h-5l10 21H1176l10 -21h-5l9 -19h-2ZM1226 32l8 24h-3l9 19h-6l10 22H1210l10 -22h-6l9 -19h-3ZM1276 56l6 18h-2l7 15h-4l8 17H1264l8 -17h-4l7 -15h-2ZM1321 66l6 19h-2l7 15h-5l8 17H1308l8 -17h-5l7 -15h-2ZM1351 89l4 14h-1l5 11h-3l6 13H1342l6 -13h-3l5 -11h-1ZM1376 76l7 23h-2l8 18h-5l10 21H1361l10 -21h-5l8 -18h-2ZM1403 97l6 18h-2l6 14h-4l7 16H1392l7 -16h-4l6 -14h-2ZM1441 104l6 18h-2l7 14h-4l7 16H1430l7 -16h-4l7 -14h-2ZM1478 116l5 15h-1l5 12h-3l6 13H1468l6 -13h-3l5 -12h-1ZM1512 113l5 16h-2l6 12h-4l7 14H1501l7 -14h-4l6 -12h-2ZM1550 97l6 20h-2l7 16h-5l8 18H1538l8 -18h-5l7 -16h-2ZM1599 97l5 15h-1l5 12h-3l6 13H1589l6 -13h-3l5 -12h-1ZM1648 57l8 25h-3l9 20h-6l10 22H1632l10 -22h-6l9 -20h-3ZM1692 57l6 20h-2l7 16h-5l8 18H1679l8 -18h-5l7 -16h-2ZM1726 42l7 23h-2l9 19h-5l10 21H1710l10 -21h-5l9 -19h-2ZM1767 47l6 19h-2l7 15h-5l8 17H1754l8 -17h-5l7 -15h-2ZM1798 45l6 20h-2l7 16h-5l8 18H1786l8 -18h-5l7 -16h-2ZM1829 34l8 24h-3l9 20h-6l10 22H1813l10 -22h-6l9 -20h-3ZM1868 37l7 24h-3l9 19h-6l10 21H1852l10 -21h-6l9 -19h-3ZM1896 58l5 15h-2l6 12h-4l6 14H1886l6 -14h-4l6 -12h-2ZM1945 42l7 21h-2l8 17h-5l9 19H1931l9 -19h-5l8 -17h-2ZM1976 35l7 23h-2l8 18h-5l10 21H1961l10 -21h-5l8 -18h-2ZM2010 27l7 23h-3l9 19h-6l10 21H1994l10 -21h-6l9 -19h-3ZM2046 30l6 19h-2l7 15h-5l8 17H2034l8 -17h-5l7 -15h-2ZM2076 34l5 15h-1l5 12h-3l6 13H2067l6 -13h-3l5 -12h-1ZM2121 3l7 23h-3l9 19h-6l10 21H2106l10 -21h-6l9 -19h-3ZM2152 3l7 22h-2l8 18h-5l9 20H2137l9 -20h-5l8 -18h-2ZM2185 -1l7 23h-2l9 19h-5l10 21H2169l10 -21h-5l9 -19h-2ZM2220 26l4 14h-1l5 11h-3l6 12H2211l6 -12h-3l5 -11h-1ZM2245 30l4 14h-1l5 11h-3l6 13H2235l6 -13h-3l5 -11h-1ZM2283 33l5 17h-2l6 14h-4l7 15H2272l7 -15h-4l6 -14h-2ZM2328 49l5 17h-2l6 14h-4l7 15H2317l7 -15h-4l6 -14h-2ZM2369 45l8 25h-3l9 20h-6l10 22H2352l10 -22h-6l9 -20h-3Z"/><path fill="#33616f" d="M0 159L60 160L120 148L180 126L240 108L300 104L360 112L420 123L480 128L540 129L600 136L660 151L720 166L780 170L840 157L900 137L960 123L1020 119L1080 120L1140 118L1200 111L1260 110L1320 122L1380 144L1440 162L1500 166L1560 158L1620 147L1680 142L1740 141L1800 134L1860 119L1920 104L1980 100L2040 113L2100 133L2160 147L2220 151L2280 150L2340 152L2400 159h2V260H0ZM20 101l8 27h-3l10 22h-6l11 24H2l11 -24h-6l10 -22h-3ZM54 105l8 25h-3l9 20h-6l11 23H37l11 -23h-6l9 -20h-3ZM101 113l6 20h-2l7 16h-5l8 18H89l8 -18h-5l7 -16h-2ZM139 92l7 23h-2l9 19h-5l10 21H124l10 -21h-5l9 -19h-2ZM192 73l7 23h-2l8 18h-5l9 20H178l9 -20h-5l8 -18h-2ZM232 60l7 23h-2l8 18h-5l10 21H217l10 -21h-5l8 -18h-2ZM280 67l6 18h-2l7 14h-4l7 16H268l7 -16h-4l7 -14h-2ZM334 46l9 28h-3l10 22h-7l12 25H316l12 -25h-7l10 -22h-3ZM382 64l8 24h-3l9 19h-6l10 22H366l10 -22h-6l9 -19h-3ZM417 63l9 27h-3l10 22h-6l11 24H399l11 -24h-6l10 -22h-3ZM460 91l6 18h-2l6 14h-4l7 16H448l7 -16h-4l6 -14h-2ZM511 83l7 22h-2l8 17h-5l9 19H497l9 -19h-5l8 -17h-2ZM545 79l7 23h-3l9 19h-6l10 21H530l10 -21h-6l9 -19h-3ZM612 92l7 22h-2l8 17h-5l9 20H598l9 -20h-5l8 -17h-2ZM645 84l9 28h-3l10 22h-7l12 25H627l12 -25h-7l10 -22h-3ZM708 106l8 26h-3l10 21h-6l11 24H690l11 -24h-6l10 -21h-3ZM744 128l6 20h-2l7 16h-5l8 18H731l8 -18h-5l7 -16h-2ZM781 127l6 20h-2l8 16h-5l9 18H767l9 -18h-5l8 -16h-2ZM847 98l8 26h-3l10 21h-6l11 23H830l11 -23h-6l10 -21h-3ZM898 90l7 22h-2l8 18h-5l9 20H883l9 -20h-5l8 -18h-2ZM947 77l7 22h-2l8 18h-5l9 20H932l9 -20h-5l8 -18h-2ZM1005 87l5 16h-2l6 13h-4l7 15H995l7 -15h-4l6 -13h-2ZM1066 60l9 27h-3l10 22h-6l11 25H1048l11 -25h-6l10 -22h-3ZM1093 60l9 27h-3l10 22h-6l11 25H1075l11 -25h-6l10 -22h-3ZM1140 64l8 25h-3l9 20h-6l10 22H1124l10 -22h-6l9 -20h-3ZM1166 53l9 28h-3l10 23h-7l12 25H1148l12 -25h-7l10 -23h-3ZM1235 45l9 29h-3l11 23h-7l12 26H1216l12 -26h-7l11 -23h-3ZM1272 73l6 18h-2l7 15h-4l8 17H1260l8 -17h-4l7 -15h-2ZM1314 71l7 23h-2l8 18h-5l10 21H1299l10 -21h-5l8 -18h-2ZM1384 86l8 27h-3l10 21h-6l11 24H1367l11 -24h-6l10 -21h-3ZM1431 121l6 19h-2l7 15h-4l8 17H1419l8 -17h-4l7 -15h-2ZM1482 113l8 25h-3l9 20h-6l10 22H1466l10 -22h-6l9 -20h-3ZM1551 116l6 21h-2l8 16h-5l9 18H1538l9 -18h-5l8 -16h-2ZM1581 105l7 23h-2l8 18h-5l10 20H1566l10 -20h-5l8 -18h-2ZM1649 82l9 28h-3l10 22h-7l12 25H1631l12 -25h-7l10 -22h-3ZM1679 89l8 24h-3l9 19h-6l10 22H1663l10 -22h-6l9 -19h-3ZM1736 78l9 28h-3l10 23h-7l12 26H1718l12 -26h-7l10 -23h-3ZM1784 92l7 21h-2l8 17h-5l9 19H1770l9 -19h-5l8 -17h-2ZM1818 66l9 29h-3l11 23h-7l12 26H1799l12 -26h-7l11 -23h-3ZM1873 78l6 18h-2l7 14h-4l8 16H1862l8 -16h-4l7 -14h-2ZM1924 59l7 21h-2l8 17h-5l9 19H1910l9 -19h-5l8 -17h-2ZM1978 38l9 28h-3l10 22h-7l12 25H1960l12 -25h-7l10 -22h-3ZM2005 51l8 24h-3l9 19h-6l10 22H1989l10 -22h-6l9 -19h-3ZM2070 62l9 28h-3l10 22h-7l12 25H2051l12 -25h-7l10 -22h-3ZM2130 104l6 18h-2l7 15h-4l8 16H2118l8 -16h-4l7 -15h-2ZM2165 89l8 27h-3l10 21h-6l11 24H2147l11 -24h-6l10 -21h-3ZM2225 115l5 17h-2l6 14h-4l7 16H2214l7 -16h-4l6 -14h-2ZM2282 87l9 28h-3l10 23h-7l12 25H2264l12 -25h-7l10 -23h-3ZM2325 106l7 21h-2l8 17h-5l9 19H2311l9 -19h-5l8 -17h-2ZM2373 117l6 19h-2l7 15h-4l8 17H2361l8 -17h-4l7 -15h-2Z"/></g><use href="#lHills1" x="2400"/><use href="#lHills1" x="-2400"/></svg></div>
+  <div id="lSea"></div>
+  <div class="strip" style="bottom: calc(352 * var(--u)); animation-duration: 64s"><svg id="lTown" viewBox="0 0 4800 314"><g id="lTown1"><path fill="#234c5e" d="M925 239l8 25h-3l9 20h-6l10 22H909l10 -22h-6l9 -20h-3ZM940 228l9 29h-3l11 23h-7l12 26H921l12 -26h-7l11 -23h-3ZM1130 230l9 28h-3l10 23h-7l12 25H1111l12 -25h-7l10 -23h-3ZM1160 250l6 20h-2l7 16h-5l9 18H1147l9 -18h-5l7 -16h-2ZM1185 251l6 20h-2l7 16h-5l8 18H1172l8 -18h-5l7 -16h-2ZM1290 251l6 20h-2l7 16h-5l8 18H1277l8 -18h-5l7 -16h-2ZM1575 252l6 19h-2l7 16h-5l8 17H1562l8 -17h-5l7 -16h-2ZM1590 260l5 16h-2l6 13h-4l7 15H1579l7 -15h-4l6 -13h-2ZM2085 259l5 17h-2l6 14h-4l7 15H2074l7 -15h-4l6 -14h-2ZM2360 229l9 29h-3l11 23h-7l12 26H2341l12 -26h-7l11 -23h-3ZM2385 241l8 24h-3l9 19h-6l10 22H2369l10 -22h-6l9 -19h-3ZM12 235l8 26h-3l10 21h-6l11 24H-5l11 -24h-6l10 -21h-3ZM0 300h2402v14H0z"/><path fill="#2f6074" d="M40 300v-77h74v77zM120 300v-67h66v67zM202 300v-121h72v121zM282 300v-65h75v65zM371 300v-46h77v46zM462 300v-69h91v69zM567 300v-136h84v136zM662 300v-157h64v157zM739 300v-69h84v69zM842 300v-51h55v51zM960 300v-70h150v70zM1212 300l13 -104h34l13 104zM1320 300v-58h77v58zM1409 300v-42h85v42zM1513 300v-59h74v59zM1600 298l14 -30h330l70 -22h46l-22 52zM1664 268v-16h36v16zM1702 268v-16h36v16zM1740 251v-16h36v16zM1778 268v-16h36v16zM1778 251v-16h36v16zM1816 268v-16h36v16zM1854 251v-16h36v16zM1892 268v-16h36v16zM1892 251v-16h36v16zM2120 300v-40h79v40zM2211 300v-58h67v58zM2289 300v-59h68v59z"/><path fill="#1b3e50" d="M33 223l44 -33l44 33zM113 233l40 -39l40 39zM199 179v-7h78v7zM275 235l45 -27l45 27zM333 231v-27h11v27zM364 254l46 -36l46 36zM455 231l53 -35l53 35zM524 227v-35h11v35zM564 164v-7h90v7zM659 143v-7h70v7zM732 231l49 -28l49 28zM796 227v-28h11v28zM835 249l35 -37l35 37zM960 230l0 -26 38 26V204l38 26V204l38 26V204l36 26zM1006 204l5 -120h14l5 120zM1064 204l5 -120h14l5 120zM1220 197q22 -36 44 0zM1239 186L1325 218 1320 232 1254 208 1258 197 1237 190ZM1240 189L1208 275 1194 270 1218 204 1229 208 1236 187ZM1237 190L1151 158 1156 144 1222 168 1218 179 1239 186ZM1236 187L1268 101 1282 106 1258 172 1247 168 1240 189ZM1313 242l46 -38l46 38zM1372 238v-38h11v38zM1402 258l50 -33l50 33zM1467 254v-33h11v33zM1506 241l44 -35l44 35zM1650 300V120h9V300zM1712 300V120h9V300zM1530 112h236v11H1530zM1680 112V70h8v42zM1684 70l-150 40v5l150 -38 78 36v-5zM1572 123h3v72h-3zM1558 195h32v16h-32zM1850 300V120h9V300zM1912 300V120h9V300zM1730 112h236v11H1730zM1880 112V70h8v42zM1884 70l-150 40v5l150 -38 78 36v-5zM1772 123h3v72h-3zM1758 195h32v16h-32zM1950 246v-44h40v44zM1966 202v-20h12v20zM1626 268v-16h36v16zM1702 251v-16h36v16zM1740 268v-16h36v16zM1816 251v-16h36v16zM1854 268v-16h36v16zM1892 234v-16h36v16zM2113 260l47 -31l47 31zM2174 256v-31h11v31zM2204 242l41 -31l41 31zM2257 238v-31h11v31zM2282 241l41 -29l41 29z"/><path fill="#ffd27a" d="M70 235h9v12h-9zM50 259h9v12h-9zM70 283h9v12h-9zM130 245h9v12h-9zM150 245h9v12h-9zM170 245h9v12h-9zM130 269h9v12h-9zM150 269h9v12h-9zM232 191h9v12h-9zM252 191h9v12h-9zM232 215h9v12h-9zM212 239h9v12h-9zM232 239h9v12h-9zM212 263h9v12h-9zM232 263h9v12h-9zM252 263h9v12h-9zM212 287h9v12h-9zM292 247h9v12h-9zM312 247h9v12h-9zM312 271h9v12h-9zM332 271h9v12h-9zM421 266h9v12h-9zM472 243h9v12h-9zM472 267h9v12h-9zM492 267h9v12h-9zM532 267h9v12h-9zM577 200h9v12h-9zM597 200h9v12h-9zM637 200h9v12h-9zM577 224h9v12h-9zM597 224h9v12h-9zM617 224h9v12h-9zM577 248h9v12h-9zM597 248h9v12h-9zM597 272h9v12h-9zM617 272h9v12h-9zM672 155h9v12h-9zM712 155h9v12h-9zM672 179h9v12h-9zM712 179h9v12h-9zM692 203h9v12h-9zM712 203h9v12h-9zM672 227h9v12h-9zM712 227h9v12h-9zM692 251h9v12h-9zM712 251h9v12h-9zM749 243h9v12h-9zM769 243h9v12h-9zM789 243h9v12h-9zM809 243h9v12h-9zM809 267h9v12h-9zM852 285h9v12h-9zM872 285h9v12h-9zM990 242h9v12h-9zM1010 242h9v12h-9zM1050 242h9v12h-9zM1070 242h9v12h-9zM1030 266h9v12h-9zM1070 266h9v12h-9zM1090 266h9v12h-9zM1330 254h9v12h-9zM1350 254h9v12h-9zM1330 278h9v12h-9zM1419 270h9v12h-9zM1439 270h9v12h-9zM1479 270h9v12h-9zM1523 253h9v12h-9zM1563 253h9v12h-9zM1523 277h9v12h-9zM1956 212h28v7h-28zM2130 272h9v12h-9zM2150 272h9v12h-9zM2170 272h9v12h-9zM2241 254h9v12h-9zM2261 278h9v12h-9z"/></g><use href="#lTown1" x="2400"/><use href="#lTown1" x="-2400"/></svg></div>
+  <div class="strip" style="bottom: calc(175 * var(--u)); animation-duration: 40s"><svg id="lGlints" viewBox="0 0 4800 170"><g id="lGlints1"><path stroke="#ffe9c4" stroke-width="3" stroke-linecap="round" d="M1303 16h25M460 131h105M1640 85h74M2051 91h78M1076 72h65M1744 101h85M1068 13h23M561 63h58M1156 80h70M928 92h78M1017 57h54M415 118h97M200 27h33M1324 67h61M1914 119h97M1757 119h97M654 59h55M1022 83h72M1929 91h78M458 147h117M2182 58h55M1370 68h62M1649 20h28M1668 64h59M1738 19h27M1438 127h103M408 16h26M2054 104h87M782 137h110M1867 47h47M841 28h34M1765 27h33M364 37h40M126 104h87M1391 40h42M799 21h29M790 50h49M1619 115h95M667 100h84M2280 41h42M13 14h24M1496 75h67M1479 16h25M435 116h95M882 125h102M1860 24h30M1160 86h74M1919 38h41M490 17h26M133 18h26M1737 54h52M82 78h68M723 15h24M128 39h41M1101 49h48M943 30h35M1545 18h27M1908 36h39M1406 112h92M412 140h112M1447 11h21M2203 23h30M1057 63h58M1015 38h40M1653 39h41M988 111h92M2271 106h88M1789 36h40M2041 72h64M376 23h30"/></g><use href="#lGlints1" x="2400"/><use href="#lGlints1" x="-2400"/></svg></div>
+  <div class="strip" style="bottom: calc(230 * var(--u)); animation-duration: 11s"><svg id="lPost" viewBox="0 0 4800 480"><g id="lPost1"><path fill="none" stroke="#d97400" stroke-width="20" stroke-linejoin="round" d="M640 20 770 50V480M640 372 770 330"/></g><use href="#lPost1" x="1200"/><use href="#lPost1" x="2400"/><use href="#lPost1" x="3600"/></svg></div>
+  <div id="lDrone"><div id="lBob">
+    <svg viewBox="0 0 400 210"><path stroke="#1a2a36" stroke-width="15" stroke-linecap="round" d="M63 88 337 152M283 88 117 152"/><path stroke="#3b5364" stroke-width="4" stroke-linecap="round" d="M63 84 337 148M283 84 117 148"/>
+      <path fill="#26394a" d="M46 70h34v22H46zM266 70h34v22h-34zM100 134h34v22h-34zM320 134h34v22h-34z"/><path fill="#ffb020" d="M46 82h34v5H46zM266 82h34v5h-34zM100 146h34v5h-34zM320 146h34v5h-34z"/>
+      <path fill="#16232e" d="M118 112 150 92H268l22 20-22 26H142z"/><path fill="#2b4152" d="M130 92 158 70H256l18 22-14 14H146z"/><path fill="#ff8a1c" d="M150 70 166 46H248l10 24-6 8H156z"/><path fill="#16232e" d="M186 45h12l-6 34h-12zM226 45h12l-2 34h-12z"/>
+      <path fill="#0e171f" d="M108 84 136 74l10 28-26 9z"/><circle cx="118" cy="96" r="11" fill="#5fb7d6"/><circle cx="115" cy="93" r="4" fill="#eaf8ff"/>
+      <path stroke="#16232e" stroke-width="5" stroke-linecap="round" d="M268 92 312 40"/><ellipse cx="314" cy="37" rx="13" ry="9" fill="#ff8a1c"/><circle cx="284" cy="112" r="7" fill="#ff4a3a"/></svg>
+    <i style="left: 15.75%; top: 32%"><b></b></i><i style="left: 70.75%; top: 32%"><b></b></i><i style="left: 29.25%; top: 62.5%"><b></b></i><i style="left: 84.25%; top: 62.5%"><b></b></i>
+  </div></div>
+  <div class="strip" style="bottom: 0; animation-duration: 11s"><svg id="lNear" viewBox="0 0 4800 520"><g id="lNear1"><path fill="#0f2331" d="M0 312L60 318L120 321L180 318L240 311L300 303L360 297L420 294L480 295L540 296L600 295L660 291L720 286L780 282L840 282L900 287L960 296L1020 306L1080 312L1140 314L1200 312L1260 309L1320 307L1380 308L1440 311L1500 313L1560 311L1620 304L1680 295L1740 286L1800 281L1860 282L1920 286L1980 292L2040 296L2100 297L2160 296L2220 296L2280 298L2340 304L2400 312h2V520H0ZM30 225l13 41h-5l15 33h-10l17 37H3l17 -37h-10l15 -33h-5ZM165 164l21 67h-8l25 54h-16l28 60H121l28 -60h-16l25 -54h-8ZM233 192l17 53h-6l19 42h-12l22 48H198l22 -48h-12l19 -42h-6ZM400 129l22 71h-8l26 57h-17l30 64H354l30 -64h-17l26 -57h-8ZM504 144l21 66h-7l24 52h-15l28 59H461l28 -59h-15l24 -52h-7ZM867 147l19 60h-7l22 48h-14l25 54H828l25 -54h-14l22 -48h-7ZM1001 136l23 72h-8l26 57h-17l30 65H954l30 -65h-17l26 -57h-8ZM1166 197l16 51h-6l19 41h-12l22 46H1133l22 -46h-12l19 -41h-6ZM1353 169l19 60h-7l22 48h-14l25 54H1313l25 -54h-14l22 -48h-7ZM1453 184l18 56h-6l21 45h-13l23 50H1416l23 -50h-13l21 -45h-6ZM1566 173l19 60h-7l22 48h-14l25 54H1527l25 -54h-14l22 -48h-7ZM2107 123l24 75h-9l27 60h-18l31 67H2058l31 -67h-18l27 -60h-9ZM2310 199l14 45h-5l17 36h-11l19 41H2280l19 -41h-11l17 -36h-5Z"/></g><use href="#lNear1" x="2400"/><use href="#lNear1" x="-2400"/></svg></div>
+  <div class="strip" style="bottom: calc(230 * var(--u)); animation-duration: 11s"><svg viewBox="0 0 4800 480"><g id="lGate1"><path fill="none" stroke="#ff9a1a" stroke-width="26" d="M640 480V8"/></g><use href="#lGate1" x="1200"/><use href="#lGate1" x="2400"/><use href="#lGate1" x="3600"/></svg></div>
+  <h1>סימולטור FPV</h1>
+  <div id="lFoot">
+    <ul id="lTips">
+      <li style="--i: 0">אנשים מסומנים לובשים אדום, ומעליהם יש טבעת.</li>
+      <li style="--i: 1">קופסאות כתומות מחכות בתוך בניינים. צריך לטוס פנימה.</li>
+      <li style="--i: 2">במכוניות אדומות פתוחות נוהג ברווז. גם הוא מטרה.</li>
+      <li style="--i: 3">מצלמות עומדות על גגות, עמודים וקירות ומסתובבות. גם הן מטרה.</li>
+      <li style="--i: 4">אפשר לצלול לתוך ארובה של בית ולצאת מהאח.</li>
+      <li style="--i: 5">הגלים הגדולים מתגלגלים לצינור, ואפשר לטוס בתוכו.</li>
+      <li style="--i: 6">ככל שהמנועים עובדים חזק יותר, שומעים את הרחפן מרחוק יותר.</li>
+      <li style="--i: 7">M משתיק את הרחפן, ו־R מחזיר אותו להתחלה.</li>
+      <li style="--i: 8">לחיצה על סוג מטרה בצד המסך נועלת עליו את החץ.</li>
+    </ul>
+    <div id="lBar" role="progressbar" aria-label="טעינת הסימולטור" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
+    <div id="lError" role="alert"><h2></h2><p></p></div>
+    <p><span id="lWhat">טוען קבצים</span><span id="lPercent">0%</span></p>
+  </div>
+</div>
+<script>
+// to() shows how much is loaded, never less than before; who waits for it gives the browser time to paint that before the next long piece of work
+const loading = {
+  share: 0, files: 0, root: document.getElementById('load'), bar: document.getElementById('lBar'), what: document.getElementById('lWhat'), percent: document.getElementById('lPercent'),
+  to(share, what) {
+    if (share > this.share) { // it goes on, so no error has stopped it
+      clearTimeout(this.stuck);
+      this.stuck = 0;
+      this.root.classList.remove('failed');
+      this.share = share;
+    }
+    this.root.style.setProperty('--p', this.share);
+    this.percent.textContent = (this.bar.ariaValueNow = Math.floor(this.share * 100)) + '%';
+    if (what) this.what.textContent = what;
+    return new Promise(done => setTimeout(done, 20));
+  },
+  fail(title, text) {
+    const box = document.getElementById('lError');
+    box.firstChild.textContent = title;
+    box.lastChild.textContent = text;
+    this.root.classList.add('failed');
+  },
+  done() {
+    this.root.classList.add('done');
+    setTimeout(() => this.root.remove(), 700);
+  },
+};
+loading.root.style.setProperty('--from', Math.floor(Math.random() * 9)); // another tip first every time
+// shortcut: 16 script files, with more of them the bar only waits at the end of this part
+document.addEventListener('load', e => { if (e.target.localName === 'script') loading.to(Math.min(++loading.files / 16, 1) * 0.1); }, true);
+for (const type of ['error', 'unhandledrejection']) addEventListener(type, e => {
+  if (loading.root.matches('.failed, .done')) return;
+  loading.stuck ||= setTimeout(() => loading.fail('הטעינה נעצרה בגלל תקלה', 'רענן את הדף. אם זה קורה שוב, זו התקלה: ' + (e.message ?? e.reason)), 2000);
+});
+</script>
+<div id="hud" hidden>
+  <div id="flight"></div>
+  <div id="laps"></div>
+  <div id="arrow"><svg id="needle" viewBox="-12 -12 24 24" aria-hidden="true"><circle r="11" fill="#14212b80" stroke="#fffb"/><path d="M0-9 6 7 0 3.5-6 7Z" fill="#ffb020"/></svg><span id="aim"></span></div>
+  <div id="hits" role="status"></div>
+  <div id="notice" role="status"></div>
+  <div id="sticks"><div class="stick"><i></i></div><div class="stick"><i></i></div></div>
+  <div id="keys">לחיצה על סוג מטרה נועלת עליו את החץ · R איפוס · M השתקת הרחפן · G תצוגת גוגלס · C כיול מחדש</div>
+</div>
+<main id="panel">
+  <div aria-live="polite"><h1 id="title">טוען…</h1><p id="text"></p></div>
+  <div id="axes" aria-hidden="true"></div>
+  <button id="next" hidden></button>
+</main>
+<script src="sim.js"></script>
+<script src="world.js"></script>
+<script src="harbour.js"></script>
+<script src="beach.js"></script>
+<script src="north.js"></script>
+<script src="race.js"></script>
+<script src="river.js"></script>
+<script src="forest.js"></script>
+<script src="ski.js"></script>
+<script src="liner.js"></script>
+<script src="people.js"></script>
+<script src="waves.js"></script>
+<script src="wake.js"></script>
+<script src="materials.js"></script>
+<script src="effects.js"></script>
+<script src="graphics.js"></script>
+<script type="module">
+const $ = id => document.getElementById(id);
+const CAMERA_TILT = rad(20), DT = 1 / 240;
+
+let THREE;
+loading.to(0.1, 'טוען את מנוע התלת־ממד');
+try {
+  THREE = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js');
+} catch (e) {
+  loading.fail('לא הצלחתי לטעון את מנוע התלת־ממד', 'צריך חיבור לאינטרנט. התחבר ורענן את הדף.');
+  throw e;
+}
+
+// ---- World ----
+await loading.to(0.15, 'בונה את הים, היער וההרים');
+const view = newView(THREE, World), { renderer, scene, camera, model, blob } = view, { T, LAKE, inLake, shelters } = World;
+const pick = list => list[Math.floor(Math.random() * list.length)];
+
+const gates = [[0, 1.3, -10, 0], [6, 1.3, -20, -45], [16, 1.8, -24, -90], [26, 2.6, -16, -145], [26, 1.3, -2, 180], [16, 1.3, 8, 90], [4, 1.8, 7, 50]]
+  .map(([x, y, z, yaw]) => ({ p: [x, y, z], yaw: rad(yaw), half: 0.8, material: new THREE.MeshStandardMaterial({ roughness: 0.5 }) }));
+for (const { p: [x, y, z], yaw, half, material } of gates) {
+  const bar = 0.07, side = half + bar, top = y + side + bar;
+  for (const [dx, cy, w, h] of [[-side, top / 2, bar, top / 2], [side, top / 2, bar, top / 2], [0, y - side, side, bar], [0, y + side, side, bar]]) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(2 * w, 2 * h, 2 * bar), material);
+    mesh.position.set(x + dx * Math.cos(yaw), cy, z - dx * Math.sin(yaw));
+    mesh.rotation.y = yaw;
+    mesh.castShadow = mesh.receiveShadow = true;
+    scene.add(mesh);
+    World.grid.add({ p: mesh.position.toArray(), h: [w, h, bar], yaw });
+  }
+}
+const sails = new THREE.Group();
+for (let i = 0; i < 4; i++) {
+  const sail = model([['box', T.wood, 0xe8dcc8, 0.3, 3.6, 0, 0.9, 5.6, 0.05], ['box', T.wood, 0x6a5038, -0.15, 3.2, 0.04, 0.14, 6.6, 0.12], ...Array.from({ length: 9 }, (_, k) => ['box', T.wood, 0x6a5038, 0.3, 1 + k * 0.65, 0.04, 1, 0.05, 0.05])]);
+  sail.rotation.z = i * Math.PI / 2;
+  sails.add(sail);
+}
+sails.position.set(...World.SAILS);
+scene.add(sails);
+
+// ---- Flight state ----
+await loading.to(0.3);
+const inShip = (x, z) => World.dry.find(d => Math.abs(x - d.x) < d.w && Math.abs(z - d.z) < d.l); // a ship's hull keeps the sea out
+const waves = Waves.create(World), drawWaves = Waves.draw(view, waves);
+const land = { rock: World.rock, floor: (x, z) => inShip(x, z)?.lo ?? World.floor(x, z), slope: World.slope };
+const lives = World.areas.filter(a => a.live).map(a => a.live(view)); // what moves by itself in the areas around the town
+let drone, turbo = false, seenAt, wet, nextGate, lapStart, lastLap, bestLap, clock = 0;
+function paintGates() {
+  gates.forEach((g, i) => g.material.color.set(i === nextGate ? '#ff8a00' : '#e9eef2'));
+}
+function reset() {
+  drone = newDrone();
+  seenAt = drone.p;
+  wet = false;
+  nextGate = 0;
+  lapStart = null;
+  paintGates();
+}
+reset();
+
+function tick(sticks, acro) {
+  const from = drone.p;
+  drone.fast = turbo;
+  const boxes = [...World.grid.at(from), ...carBoxes], parts = Math.ceil(Math.hypot(...drone.v) * DT / 0.07); // small steps, or a fast drone goes through a wall
+  for (let i = 0; i < Math.max(1, parts); i++) step(drone, wet ? { ...sticks, throttle: 0 } : sticks, acro, DT / Math.max(1, parts), boxes, land);
+  const [x, y, z] = drone.p;
+  if (drone.grounded && (y < 0.1 && inLake(x, z) || World.inPool(x, y, z)) || y < -1.5 && !inShip(x, z) || waves.wet(x, y, z) || World.RIVER.wet(x, y, z)) wet = true; // the sea is at -1.6
+  clock += DT;
+  if (passedGate(from, drone.p, gates[nextGate])) {
+    if (nextGate === 0) {
+      if (lapStart !== null) { lastLap = clock - lapStart; bestLap = Math.min(bestLap ?? Infinity, lastLap); }
+      lapStart = clock;
+    }
+    nextGate = (nextGate + 1) % gates.length;
+    paintGates();
+  }
+  if (Math.abs(x) > 780 || z < -1560 || z > 1150 || y > 450) reset();
+}
+
+// ---- Traffic ----
+const PAINT = [0xf2f2ee, 0x1c1f23, 0x9aa1a8, 0x2c5288, 0x54705c, 0xd9c7a0, 0x2f7f92];
+const axle = z => [['cyl', T.plain, 0x0c0d0e, 0, 0.36, z, 0.8, 1.815, 0.8, 0, 0, Math.PI / 2],
+  ...[-1, 1].flatMap(x => [['cyl', T.fabric, 0x1b1c1e, x * 0.81, 0.33, z, 0.66, 0.24, 0.66, 0, 0, Math.PI / 2], ['cyl', T.metal, 0xc8ccd0, x * 0.83, 0.33, z, 0.4, 0.22, 0.4, 0, 0, Math.PI / 2], ['cyl', T.metal, 0x50555a, x * 0.84, 0.33, z, 0.12, 0.22, 0.12, 0, 0, Math.PI / 2]])];
+const lights = (front, back, y) => [-1, 1].flatMap(x => [['soft', T.glow, 0xfff4dc, x * 0.62, y, front, 0.4, 0.13, 0.1], ['soft', T.glow, 0xa01410, x * 0.64, y + 0.12, back, 0.38, 0.13, 0.08]]);
+const plate = (front, back) => [['box', T.plain, 0xf3d032, 0, 0.5, front, 0.52, 0.12, 0.03], ['box', T.plain, 0xf3d032, 0, 0.62, back, 0.52, 0.12, 0.03], ['soft', T.plain, 0x17191b, 0, 0.36, front - 0.05, 1.7, 0.18, 0.16], ['soft', T.plain, 0x17191b, 0, 0.38, back + 0.05, 1.7, 0.18, 0.16]];
+const mirrors = (y, z) => [-1, 1].map(x => ['soft', view.GLOSS, 0x202326, x * 0.98, y, z, 0.2, 0.14, 0.1]);
+const sedan = colour => [['body', view.GLOSS, colour, 0, 0, 0, 1, 1, 1], ['cabin', view.MIRROR, 0x10161b, 0, 0, 0, 1, 1, 1], ['soft', view.GLOSS, colour, 0, 1.45, -0.43, 1.42, 0.05, 1.3],
+  ...axle(-1.32), ...axle(1.36), ...lights(2.17, -2.17, 0.62), ...plate(2.2, -2.21), ...mirrors(1.0, 0.75)];
+const truck = colour => [['van', view.GLOSS, colour, 0, 0, 0, 1, 1, 1], ['box', view.MIRROR, 0x10161b, 0, 1.58, 1.63, 1.6, 0.86, 0.04, -0.56], ...[-1, 1].map(x => ['box', view.MIRROR, 0x10161b, x * 0.94, 1.55, 0.75, 0.04, 0.5, 0.8]),
+  ...axle(-1.45), ...axle(1.5), ...lights(2.32, -2.3, 0.8), ...plate(2.36, -2.33), ...mirrors(1.35, 1.3)];
+const convertible = [['body', view.GLOSS, 0xd01414, 0, 0, 0, 1, 1, 1], ['soft', T.fabric, 0x2a1f1c, 0, 0.93, -0.35, 1.36, 0.16, 1.7], ['soft', T.fabric, 0xe8dcc4, 0, 1.1, -1.05, 1.3, 0.5, 0.22],
+  ['box', view.MIRROR, 0x7fa0ac, 0, 1.17, 0.62, 1.4, 0.42, 0.03, -0.5], ['frame', T.metal, 0xd8dcde, 0, 1.17, 0.62, 1.46, 0.46, 0.05, -0.5], ['cyl', T.plain, 0x15171a, 0.0, 1.12, 0.22, 0.4, 0.04, 0.4, 1.1],
+  ...axle(-1.32), ...axle(1.36), ...lights(2.17, -2.17, 0.62), ...plate(2.2, -2.21), ...mirrors(1.0, 0.75)];
+function carMesh(rows, shade = blob(2.7, 5.6, 0.07)) {
+  const mesh = model(rows);
+  mesh.receiveShadow = true;
+  mesh.rotation.order = 'YXZ';
+  mesh.add(shade);
+  scene.add(mesh);
+  return mesh;
+}
+let cars = [], carBoxes = [];
+const roads = World.routes.reduce((sum, route) => sum + route.length, 0);
+World.routes.forEach((route, i) => {
+  const count = Math.max(1, Math.round(90 * route.length / roads));
+  for (let j = 0; j < count; j++) {
+    const car = newCar(route, (j + 0.2 + Math.random() * 0.4) / count * route.length, 7 + (i * 3 + j * 5) % 4 * 0.6), n = cars.push(car);
+    car.mesh = carMesh((n % 4 ? sedan : truck)(PAINT[n % PAINT.length]));
+  }
+});
+const BOATS = 2 * Math.floor(World.seaRoutes.length / 2) + 4, wakes = Wake.create(view, BOATS); // two on every calm route and the red ones
+let seaTime = 1;
+// Forklifts and boats are cars too, but their models face -z
+function other(kind, route, at, pace, colour, duck) {
+  const car = Object.assign(newCar(route, at, pace, duck), { kind, turn: Math.PI }), boat = kind === 'speedboat';
+  car.mesh = carMesh(World.MODELS[kind](colour).map(([shape, layer, dye, x, y, z, w, h, l, rx = 0, ry = 0, rz = 0]) => [shape, layer, dye, -x, y, -z, w, h, l, rx, ry + Math.PI, rz]), boat ? new THREE.Group() : blob(1.6, 2.8, 0.03));
+  if (boat) car.mesh.add(wakes.lid());
+  if (boat) car.wake = [...Array(BOATS).keys()].find(i => cars.every(c => c.wake !== i));
+  cars.push(car);
+  return car;
+}
+World.quayRoutes.forEach((route, i) => other('forklift', route, route.length * 0.3, 2.6 + i % 3 * 0.4, [0xf0b020, 0xe07818, 0x3f7fb0][i % 3]));
+const SEA_PAINT = [0xf4f4f0, 0x2c5288, 0xf0d060, 0x2f8f8a];
+const calm = World.seaRoutes.filter((_, i) => i % 2), fast = World.seaRoutes.filter((_, i) => i % 2 === 0); // the red boats would get stuck behind the others
+calm.forEach((route, i) => { for (const at of [0.1, 0.6]) other('speedboat', route, route.length * at, 5 + i % 3 * 0.75, SEA_PAINT[(i + (at > 0.5)) % 4]); });
+const away = p => Math.hypot(p[0] - drone.p[0], p[2] - drone.p[2]);
+const FAR = 150, SELDOM = 0.06; // ducks and cars further away than this move about 15 times a second, to save time
+const BULK = { forklift: [0.6, 1.05, 1.3], speedboat: [1.1, 0.6, 3.2] }; // half sizes
+const REDS = 8; // on the streets of the town
+let carsOwed = 0.1; // the first call puts every car on its road
+function drive(dt) {
+  seaTime += dt;
+  // shortcut: a near and a far car do not see each other and may overlap for a moment, share one list if that ever shows
+  const far = cars.filter(c => away(c.p) > FAR);
+  stepCars(cars.filter(c => !far.includes(c)), dt, drone.p, targets.filter(t => t.duck && away(t.duck.p) < FAR).map(t => t.duck.p).concat(crowd.crossing));
+  if ((carsOwed += dt) > SELDOM) { stepCars(far, carsOwed, drone.p, crowd.crossing); carsOwed = 0; }
+  for (const { mesh, wake, p, heading, pitch, kind, at, speed, turn = 0 } of cars) {
+    const boat = kind === 'speedboat';
+    mesh.position.set(...p);
+    if (boat) mesh.position.y += 0.07 * Math.sin(clock * 2.1 + at * 0.2);
+    mesh.rotation.set(boat ? speed * 0.005 + 0.02 * Math.sin(clock * 1.7 + at * 0.2) : turn ? pitch : -pitch, heading + turn, 0);
+    if (boat) wakes.put(wake, p[0] + 1.2 * Math.sin(heading), p[2] + 1.2 * Math.cos(heading), seaTime);
+    mesh.visible = away(p) < (boat ? 600 : kind ? 160 : 260);
+  }
+  carBoxes = cars.filter(c => !c.duck && away(c.p) < 8)
+    .flatMap(({ p: [x, y, z], heading: yaw, kind }) => kind ? [{ p: [x, y + BULK[kind][1], z], h: BULK[kind], yaw }] : [{ p: [x, y + 0.62, z], h: [0.9, 0.36, 2.2], yaw }, { p: [x - 0.4 * Math.sin(yaw), y + 1.15, z - 0.4 * Math.cos(yaw)], h: [0.75, 0.32, 1.1], yaw }]);
+  for (const l of lives) { l.step(dt, drone.p); for (const b of l.boxes ?? []) if (Math.hypot(b.p[0] - drone.p[0], b.p[2] - drone.p[2]) < 8 + Math.hypot(b.h[0], b.h[2])) carBoxes.push(b); }
+}
+
+// ---- Search and destroy: ducks, balloons, red cars that a duck drives, orange boxes and cameras ----
+const KINDS = { duck: ['ברווזים', 55, 'ברווז'], balloon: ['בלונים', 30, 'בלון'], car: ['ברווזים נוהגים', 8, 'ברווז נוהג'], crate: ['קופסאות כתומות', 35, 'קופסה כתומה'], camera: ['מצלמות', 35, 'מצלמה'], boat: ['סירות אדומות', 4, 'סירה אדומה'], person: ['אנשים מסומנים', 25, 'אדם מסומן'] };
+const SEEN = { duck: 160, balloon: 600, car: 260, crate: 60, camera: 160, boat: 600 }; // further away than this they are too small to see, or behind walls
+const RED = 0xe01b22, ORANGE = 0xff7a10;
+const FEATHERS = [[0x8a6d4f, 0x1f7a4d, 0x5f4a36], [0xf4f2ea, 0xf4f2ea, 0xe2ded2], [0xf6d13b, 0xf6d13b, 0xe0b424]];
+const duckBody = ([body, head]) => [['ball', T.fabric, body, 0, 0.26, 0, 0.5, 0.42, 0.84], ['ball', T.fabric, body, 0, 0.3, -0.2, 0.42, 0.4, 0.44], ['cone', T.fabric, body, 0, 0.36, 0.47, 0.22, 0.32, 0.1, 1.2],
+  ['cyl', T.fabric, head, 0, 0.47, -0.31, 0.17, 0.26, 0.17, 0.12], ['cyl', T.fabric, 0xf7f7f2, 0, 0.42, -0.3, 0.2, 0.04, 0.2, 0.12], ['ball', T.fabric, head, 0, 0.62, -0.35, 0.29, 0.29, 0.32],
+  ['soft', T.plain, 0xf08a1d, 0, 0.585, -0.56, 0.13, 0.035, 0.2, 0.1], ['soft', T.plain, 0xd87812, 0, 0.555, -0.54, 0.11, 0.025, 0.16, 0.05],
+  ...[-1, 1].flatMap(s => [['ball', view.GLOSS, 0x0a0a0a, s * 0.115, 0.66, -0.44, 0.05, 0.05, 0.05], ['cyl', T.plain, 0xf08a1d, s * 0.11, 0.05, 0.02, 0.03, 0.14, 0.03], ['soft', T.plain, 0xf08a1d, s * 0.11, 0.012, -0.05, 0.12, 0.02, 0.17]])];
+const wing = (colour, s) => [['ball', T.fabric, colour, s * 0.26, 0, 0.04, 0.54, 0.06, 0.36], ['ball', T.fabric, colour, s * 0.4, -0.01, 0.12, 0.4, 0.04, 0.3]];
+function duckMesh(i) { // faces -z, about 0.9 m long so it can be spotted
+  const feathers = FEATHERS[i % 3], group = new THREE.Group();
+  group.body = model(duckBody(feathers));
+  group.wings = [-1, 1].map(s => { const w = model(wing(feathers[2], s)); w.position.set(s * 0.2, 0.36, 0); return w; });
+  group.shade = blob(0.75, 1.1, 0.02);
+  group.add(group.body, ...group.wings, group.shade);
+  return group;
+}
+const balloonMesh = () => model([['ball', view.GLOSS, RED, 0, 0, 0, 0.9, 1.06, 0.9], ['cone', view.GLOSS, RED, 0, -0.42, 0, 0.5, 0.34, 0.5, Math.PI], ['cone', view.GLOSS, RED, 0, -0.6, 0, 0.13, 0.1, 0.13], ['cyl', T.plain, 0xeeeeee, 0, -1.3, 0, 0.014, 1.4, 0.014]]);
+const SIZES = [[0.52, 0.32, 0.42], [0.6, 0.6, 0.6], [0.6, 0.88, 0.62], [0.55, 1.3, 0.55], [0.7, 1.8, 0.7]]; // from a microwave to a refrigerator
+function crateMesh([w, h, d]) {
+  const edge = 0.05, rows = [['soft', T.paint, ORANGE, 0, h / 2, 0, w - 0.03, h - 0.02, d - 0.03]];
+  for (const x of [-1, 1]) for (const z of [-1, 1]) rows.push(['box', T.paint, 0xd85f06, x * (w - edge) / 2, h / 2, z * (d - edge) / 2, edge, h, edge]);
+  for (const y of [edge / 2, h - edge / 2]) for (const s of [-1, 1]) rows.push(['box', T.paint, 0xd85f06, 0, y, s * (d - edge) / 2, w, edge, edge], ['box', T.paint, 0xd85f06, s * (w - edge) / 2, y, 0, edge, edge, d]);
+  return model(rows);
+}
+function cameraMesh(wall) { // stands on a roof or hangs on a wall, and looks around
+  const group = new THREE.Group(), stand = model(wall ? [['box', T.metal, 0x80878c, 0, 0.35, -0.385, 0.2, 0.26, 0.03], ['cyl', T.metal, 0x80878c, 0, 0.35, -0.19, 0.06, 0.38, 0.06, Math.PI / 2], ['cyl', T.metal, 0x80878c, 0, 0.38, 0, 0.09, 0.1, 0.09]] : [['cyl', T.metal, 0x80878c, 0, 0.2, 0, 0.07, 0.4, 0.07], ['cyl', T.metal, 0x80878c, 0, 0.02, 0, 0.24, 0.04, 0.24]]);
+  group.head = model([['soft', T.plain, 0xf0f1f0, 0, 0.06, 0.05, 0.2, 0.2, 0.5], ['box', T.plain, 0xd8dad8, 0, 0.175, 0.1, 0.24, 0.02, 0.6], ['cyl', T.plain, 0x15171a, 0, 0.06, 0.32, 0.16, 0.08, 0.16, Math.PI / 2], ['cyl', view.MIRROR, 0x101830, 0, 0.06, 0.36, 0.12, 0.02, 0.12, Math.PI / 2], ['ball', T.glow, 0xff2010, 0.07, 0.13, 0.3, 0.045, 0.045, 0.045]]);
+  group.head.position.y = 0.45;
+  group.head.rotation.set(0.18, 0, 0, 'YXZ'); // a little down
+  group.add(stand, group.head);
+  return group;
+}
+
+let crowd = null, targets = [], huntStart = null, huntTime = null, bestHunt = null, nextHunt = null;
+const central = ({ x, z }) => Math.hypot(x, z) < 130; // a third of the targets are this close to the start
+function openSpot(margin, close) {
+  for (;;) {
+    const x = (Math.random() * 2 - 1) * World.EXTENT, z = (Math.random() * 2 - 1) * World.EXTENT;
+    if (central({ x, z }) === close && Math.hypot(x, z) > 18 && World.free(x, z, margin)) return [x, z];
+  }
+}
+// Every duck has a home, a place to eat and maybe a swim; the first one always starts in front of the drone
+function dayOf(i) {
+  const near = (x, z) => [...shelters].sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z));
+  const a = Math.random() * 2 * Math.PI, lake = i > 0 && i < 5, field = i > 4 && i < 8;
+  const house = i === 0 ? near(-16, -14)[0] : lake ? near(LAKE.x, LAKE.z)[i % 2] : field ? near(-60, 92)[i % 2] : pick(shelters.filter(h => central(h) === i < KINDS.duck[1] / 3));
+  let [x, z] = i === 0 ? [-5, -30] : [-45 + (Math.random() - 0.5) * 40, 112 + (Math.random() - 0.5) * 22];
+  if (i !== 0 && !field) do {
+    const b = Math.random() * 2 * Math.PI, r = 12 + Math.random() * 18;
+    [x, z] = [house.x + r * Math.sin(b), house.z + r * Math.cos(b)];
+  } while (!World.free(x, z, 0.5));
+  const stops = [{ act: 'eat', x, z }, { act: 'sleep', x: house.x, z: house.z, house }];
+  if (lake) stops.push({ act: 'swim', x: LAKE.x + Math.sin(a) * 28, z: LAKE.z + Math.cos(a) * 17 });
+  return { stops, start: i === 0 ? 0 : lake ? 2 : i % 2 };
+}
+const shuffled = list => list.map(v => [Math.random(), v]).sort((a, b) => a[0] - b[0]).map(v => v[1]);
+function spread(list, count) { // different ones, a third of them central
+  const all = shuffled(list), close = all.filter(central), third = Math.round(count / 3);
+  return [...close.slice(0, third), ...all.filter(b => !central(b)), ...close.slice(third)].slice(0, count);
+}
+const spots = (kind, count) => [World.harbourSpots, World.beachSpots, ...World.areas].flatMap(a => shuffled(a[kind] ?? []).slice(0, count)); // a few in every area: the harbour, the beach, the forest...
+function newHunt() {
+  crowd ??= People.create(World, view, { floorAt: land.floor });
+  crowd.reset();
+  KINDS.person[1] = crowd.targets.length;
+  huntStart = nextHunt = null;
+  const add = (kind, mesh, more) => { targets.push({ kind, mesh, ...more }); if (!mesh.parent) scene.add(mesh); };
+  const quayDucks = spots('ducks', 4); // in the harbour and aboard, the others live in the town
+  for (let i = 0; i < KINDS.duck[1]; i++) {
+    const { stops, start } = dayOf(i), here = quayDucks[i - KINDS.duck[1] + quayDucks.length], day = here ? [{ act: 'eat', x: here[0], z: here[2] }] : [...stops.slice(start), ...stops.slice(0, start)];
+    add('duck', duckMesh(i), { reach: 0.85, color: '#fff', owed: Math.random() * SELDOM, duck: newDuck(here ? here.slice(0, 3) : [day[0].x, 0, day[0].z], day) });
+  }
+  for (let i = 0; i < KINDS.balloon[1]; i++) {
+    const [x, z] = i === 0 ? [-5, -17] : openSpot(3, i % 3 === 0);
+    add('balloon', balloonMesh(), { reach: 0.7, color: '#e01b22', base: [x, 2.5 + (i === 0 ? 0 : Math.random() * (i % 4 === 3 ? 40 : 12)), z], phase: Math.random() * 6 });
+  }
+  const routes = [...shuffled(World.routes.slice(0, 8)).slice(0, 2), ...shuffled(World.routes.slice(8))]; // the first 8 go round the centre
+  const rivals = lives.flatMap(l => l.targets?.() ?? []); // red cars that an area drives by itself
+  targets.push(...rivals);
+  KINDS.car[1] = REDS + rivals.length;
+  for (let i = 0; i < REDS; i++) {
+    const route = routes[i], car = newCar(route, Math.random() * route.length, 12, true), mesh = car.mesh = carMesh(convertible), driver = duckMesh(i);
+    driver.scale.setScalar(1.15);
+    driver.position.set(0, 0.95, -0.5);
+    driver.rotation.y = Math.PI;
+    driver.shade.visible = false;
+    driver.wings.forEach((w, k) => { w.rotation.set(0, (k ? -1 : 1) * -0.9, (k ? 1 : -1) * -0.5); }); // on the steering wheel
+    mesh.add(driver);
+    cars.push(car);
+    add('car', mesh, { reach: 1.3, color: '#e01b22', car });
+  }
+  for (let i = 0; i < KINDS.boat[1]; i++) {
+    const route = fast[i % fast.length], car = other('speedboat', route, route.length * (i / KINDS.boat[1] + Math.random() * 0.1), 7, RED, true);
+    add('boat', car.mesh, { reach: 1.8, color: '#e01b22', car });
+  }
+  targets.push(...crowd.targets); // the crowd draws them
+  const flats = spread(shelters.filter(h => h.rooms && !h.home), 7), afloat = spots('crates', 3);
+  const inRooms = [...spread(shelters.filter(h => h.home), KINDS.crate[1] - flats.length - afloat.length), ...flats].map(h => { const { crate: [x, z], y, k } = pick(h.rooms); return [x, y + (k ? 0.01 : 0.05), z]; });
+  [...inRooms, ...afloat].forEach((place, i) => {
+    const size = SIZES[i % SIZES.length], mesh = crateMesh(size);
+    mesh.position.set(...place);
+    add('crate', mesh, { reach: 0.28, color: '#ff7a10', size });
+  });
+  const masts = spots('cameras', 3), roofs = spread(World.buildings.filter(b => b.kind === 'house' || b.kind === 'factory'), KINDS.camera[1] - masts.length);
+  for (const [x, y, z, yaw, wall] of [...roofs.map(World.perch), ...masts]) {
+    const mesh = cameraMesh(wall);
+    if (wall) mesh.position.set(x + 0.4 * Math.sin(yaw), y - 0.45, z + 0.4 * Math.cos(yaw)); else mesh.position.set(x, y, z);
+    mesh.rotation.y = yaw;
+    add('camera', mesh, { reach: 0.55, color: '#dfe3e6', phase: Math.random() * 6 });
+  }
+}
+
+const bits = [], bitShape = new THREE.PlaneGeometry(0.06, 0.04);
+function burst(p, color, count) {
+  const material = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide });
+  for (let i = 0; i < count; i++) {
+    const mesh = new THREE.Mesh(bitShape, material), v = new THREE.Vector3().randomDirection().multiplyScalar(2 + Math.random() * 4);
+    mesh.position.copy(p);
+    scene.add(mesh);
+    bits.push({ mesh, v, life: 1.2 });
+  }
+}
+
+const left = kind => targets.filter(t => t.kind === kind).length;
+function hunt(dt) {
+  if (huntStart === null && !drone.grounded) huntStart = clock;
+  const ducks = targets.filter(t => t.kind === 'duck').map(t => t.duck);
+  // The harder the motors work, the further away the drone is heard
+  const hearing = drone.locked || drone.crashed || wet ? 3 : 8 + 20 * Math.sqrt(drone.thrust / (9.81 * THRUST_TO_WEIGHT));
+  crowd.step(dt, drone, hearing);
+  const cameFrom = seenAt;
+  seenAt = drone.p;
+  for (const t of targets) {
+    if (t.kind === 'duck') {
+      const d = t.duck, calm = d.mode === 'routine';
+      t.owed += dt;
+      if (away(d.p) < FAR || t.owed > SELDOM) { stepDuck(d, drone.p, t.owed, World.grid.at(d.p), shelters, hearing); t.owed = 0; }
+      if (calm && d.mode === 'alert') { // it calls, and the ducks around it take shelter too
+        quack(d.p);
+        ducks.filter(o => Math.hypot(o.p[0] - d.p[0], o.p[2] - d.p[2]) < 15).forEach(alarmDuck);
+      }
+      const speed = Math.hypot(d.v[0], d.v[2]), resting = d.mode === 'routine' && speed < 1;
+      t.mesh.position.set(...d.p);
+      t.mesh.rotation.y = speed > 0.3 ? Math.atan2(-d.v[0], -d.v[2]) : d.heading + Math.PI;
+      t.mesh.rotation.x = resting && d.act === 'eat' ? -0.35 * Math.max(0, Math.sin(d.clock * 5)) : 0;
+      t.mesh.scale.y = d.mode === 'hide' || resting && d.act === 'sleep' ? 0.75 : 1;
+      const flap = speed > 2 || d.p[1] > 0.3 && !d.grounded ? Math.sin(d.clock * 24) * 0.8 : -1.3;
+      t.mesh.wings.forEach((w, i) => { w.rotation.z = (i ? 1 : -1) * flap; });
+      t.mesh.shade.visible = d.grounded;
+    } else if (t.kind === 'balloon') {
+      const a = clock * 0.4 + t.phase;
+      t.mesh.position.set(t.base[0] + 2 * Math.sin(a), t.base[1] + 0.8 * Math.sin(a * 1.7), t.base[2] + 2 * Math.cos(a));
+    }
+    if (t.kind === 'camera') t.mesh.head.rotation.y = Math.sin(clock * 0.5 + t.phase) * 0.9;
+    const middle = t.mesh.position.clone().add(new THREE.Vector3(0, { duck: 0.3, car: 1, crate: 0, camera: 0.45 }[t.kind] ?? 0, 0)), at = middle.toArray(), here = nearestOnWay(cameFrom, drone.p, at), gap = at.map((n, i) => here[i] - n);
+    if (t.size) { // a box is hit on its surface
+      const [w, h, d] = t.size;
+      middle.y += h / 2;
+      [w / 2, h, d / 2].forEach((n, i) => { gap[i] = gap[i] - clamp(gap[i], i === 1 ? 0 : -n, n); });
+    }
+    if (t.kind === 'person') gap[1] -= clamp(gap[1], -0.6, 0.6); // the whole body counts, from the knees to over the head
+    if (Math.hypot(...gap) < t.reach) {
+      t.gone = true;
+      announce(t.kind);
+      scene.remove(t.mesh);
+      cars = cars.filter(c => c !== t.car);
+      burst(middle, t.color, t.car ? 60 : 18);
+      if (t.duck || t.kind === 'car') quack(drone.p);
+      if (!t.duck) pop();
+    }
+    t.mesh.visible = away(t.mesh.position.toArray()) < SEEN[t.kind];
+    if (t.mesh.visible) view.light(t.mesh, t.mesh.position);
+  }
+  targets = targets.filter(t => !t.gone);
+  if (!targets.length && nextHunt === null) {
+    huntTime = clock - huntStart;
+    bestHunt = Math.min(bestHunt ?? Infinity, huntTime);
+    nextHunt = clock + 6;
+  }
+  if (nextHunt !== null && clock > nextHunt) newHunt();
+
+  for (const b of bits) {
+    b.v.y -= 7 * dt;
+    b.mesh.position.addScaledVector(b.v, dt);
+    b.mesh.rotation.x += 9 * dt;
+    b.mesh.rotation.y += 7 * dt;
+    if ((b.life -= dt) < 0) scene.remove(b.mesh);
+  }
+  bits.splice(0, bits.length, ...bits.filter(b => b.life > 0));
+}
+
+// ---- Sound ----
+let audio = null, lastSpin = [0, 0, 0];
+function startAudio() { // browsers allow sound only after a click or a key press
+  if (audio) { audio.ctx.resume(); return; }
+  const ctx = new AudioContext(), out = ctx.createDynamicsCompressor();
+  out.connect(ctx.destination);
+  const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const chain = (...nodes) => { nodes.reduce((a, b) => (a.connect(b), b)); return nodes; };
+  const filter = (type, frequency, Q) => new BiquadFilterNode(ctx, { type, frequency, Q });
+  const hiss = f => {
+    const source = new AudioBufferSourceNode(ctx, { buffer, loop: true }), gain = new GainNode(ctx, { gain: 0 });
+    chain(source, f, gain, out);
+    source.start();
+    return gain;
+  };
+  const blades = new BiquadFilterNode(ctx, { type: 'peaking', Q: 1.5, gain: 14 }), cut = filter('lowpass', 2000, 0.5), motorGain = new GainNode(ctx, { gain: 0 });
+  chain(blades, cut, motorGain, out);
+  const motors = [0, 1, 2, 3].map(() => {
+    const motor = new OscillatorNode(ctx, { type: 'sawtooth', frequency: 140 });
+    motor.connect(blades);
+    motor.start();
+    return motor;
+  });
+  audio = { ctx, out, buffer, chain, filter, motors, blades, cut, motorGain, wash: hiss(filter('bandpass', 2600, 0.6)), wind: hiss(filter('lowpass', 480, 0.4)) };
+}
+addEventListener('keydown', startAudio);
+addEventListener('pointerdown', startAudio);
+
+function hum(dt, active) {
+  if (!audio || !dt) return;
+  const ease = (param, value) => param.setTargetAtTime(value, audio.ctx.currentTime, 0.025);
+  const heard = active && !muted, on = heard && !drone.locked && !drone.crashed && !wet, load = Math.sqrt(drone.thrust / (9.81 * THRUST_TO_WEIGHT));
+  // the motors on one side speed up to turn the drone; that is what makes flips and corrections audible
+  const [x, y, z] = drone.w.map((n, i) => clamp((n - lastSpin[i]) / dt / 160, -0.14, 0.14));
+  lastSpin = drone.w;
+  const turns = 140 + 560 * load; // motor revolutions per second; the blades beat three times per revolution
+  audio.motors.forEach((m, i) => {
+    const front = i < 2 ? -1 : 1, right = i % 2 ? 1 : -1;
+    ease(m.frequency, turns * (1 + i * 0.009 - front * x + right * z + front * right * y));
+  });
+  ease(audio.blades.frequency, turns * 3);
+  ease(audio.cut.frequency, 900 + 4200 * load);
+  ease(audio.motorGain.gain, on ? 0.012 + 0.05 * load : 0);
+  ease(audio.wash.gain, on ? 0.09 * load ** 2 : 0);
+  ease(audio.wind.gain, heard ? Math.min(0.5, (Math.hypot(...drone.v) / 18) ** 2) : 0);
+}
+function fade(node, volume, seconds) {
+  const t = audio.ctx.currentTime, gain = new GainNode(audio.ctx, { gain: volume });
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  audio.chain(node, gain, audio.out);
+}
+function pop() {
+  if (!audio) return;
+  const source = new AudioBufferSourceNode(audio.ctx, { buffer: audio.buffer });
+  fade(source, 0.9, 0.14);
+  source.start(0, Math.random(), 0.15);
+}
+function quack(from) {
+  if (!audio) return;
+  const volume = 0.6 / (1 + Math.hypot(...from.map((n, i) => n - drone.p[i])) / 6);
+  for (const delay of [0, 0.2]) setTimeout(() => {
+    const t = audio.ctx.currentTime, voice = new OscillatorNode(audio.ctx, { type: 'sawtooth', frequency: 430 }), nose = audio.filter('bandpass', 1150, 3);
+    voice.frequency.linearRampToValueAtTime(270, t + 0.16);
+    voice.connect(nose);
+    fade(nose, volume, 0.18);
+    voice.start();
+    voice.stop(t + 0.18);
+  }, delay * 1000);
+}
+
+// ---- Radio ----
+const STEP_TEXT = {
+  range: ['הזז את שני המקלות במעגלים גדולים', 'הגע עד הקצוות בכל הכיוונים. אל תיגע במתגים.', 'המשך'],
+  rest: ['הנח את המקלות במצב התחלה', 'מקל שמאל: למטה עד הסוף, ובאמצע לרוחב. מקל ימין: משוחרר באמצע.', 'המשך'],
+  throttle: ['מקל שמאל: למעלה עד הסוף', 'החזק רגע.'],
+  yaw: ['הזז את המקל השמאלי לצד ימין, עד הסוף', 'החזק רגע.'],
+  pitch: ['מקל ימין: למעלה עד הסוף', 'החזק רגע.'],
+  roll: ['הזז את המקל הימני לצד ימין, עד הסוף', 'החזק רגע.'],
+  mode: ['בחר מתג למצב טיסה', 'העבר מתג אחד והחזר אותו. הוא יחליף בין ANGLE (מתייצב לבד) ל־ACRO (ידני מלא).', 'דלג'],
+  reset: ['בחר מתג לאיפוס', 'העבר מתג אחר והחזר אותו. הוא יחזיר את הרחפן להתחלה.', 'דלג'],
+  speed: ['בחר מתג למהירות', 'העבר מתג אחר והחזר אותו. הוא יחליף בין מהירות רגילה למהירות ×3 (עד 250 קמ"ש).', 'דלג'],
+};
+let radio = null, radioId, cal, muted = false, resetWasOn;
+const flying = () => cal && !calStep(cal);
+const BETAFPV = /betafpv|0483.*5750/i;
+// On this radio "right" has the same sign on both sticks, so yaw follows roll however the wizard's yaw step went.
+// yawByHand is from when a key could turn it round: `true` in old saves, then -1 or 1, and it outlives a new calibration.
+function alignYaw() {
+  const { yaw, roll } = cal.map;
+  if (cal.yawByHand === true) cal.yawByHand = yaw.sign * roll.sign;
+  if (BETAFPV.test(radioId)) yaw.sign = roll.sign * (cal.yawByHand ?? 1);
+}
+
+function show(title, text, button) {
+  if ($('title').textContent !== title) {
+    $('title').textContent = title;
+    $('text').textContent = text;
+    $('next').hidden = !button;
+    $('next').textContent = button ?? '';
+  }
+}
+function saveCal() { localStorage.setItem('radio:' + radioId, JSON.stringify(cal)); }
+function startCal() { cal = { ...newCal(), yawByHand: cal.yawByHand }; reset(); }
+function calDone() {
+  alignYaw();
+  saveCal();
+  resetWasOn = undefined;
+  reset();
+}
+function findRadio() {
+  const pads = navigator.getGamepads().filter(p => p?.connected);
+  const pad = pads.find(p => BETAFPV.test(p.id)) ?? pads[0];
+  return pad && { id: pad.id, axes: [...pad.axes], buttons: pad.buttons.map(b => b.pressed) };
+}
+$('next').onclick = () => {
+  if (!radio || flying()) return;
+  confirmCal(cal, radio.axes, radio.buttons);
+  if (flying()) calDone(); // the last step was skipped
+};
+addEventListener('keydown', e => {
+  if (e.repeat || !radio) return;
+  // e.code is the physical key, so this also works with a Hebrew keyboard layout
+  if (e.code === 'KeyC') startCal();
+  if (e.code === 'KeyR') reset();
+  if (e.code === 'KeyM') muted = !muted;
+});
+
+// Full screen with large text away from the edges, which small analog goggles crop and blur
+addEventListener('keydown', e => {
+  if (e.code !== 'KeyG' || e.repeat) return;
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();
+});
+addEventListener('fullscreenchange', () => document.body.classList.toggle('goggles', !!document.fullscreenElement));
+
+function updateRadio(dt) {
+  radio = findRadio();
+  if (!radio) {
+    show('חבר את השלט', 'כבה את השלט, חבר אותו למחשב בכבל USB, לחץ על החלון הזה והזז מקל.');
+    return;
+  }
+  if (radio.id !== radioId) {
+    radioId = radio.id;
+    resetWasOn = undefined;
+    cal = JSON.parse(localStorage.getItem('radio:' + radioId)) ?? newCal();
+    if (flying()) alignYaw();
+  }
+  if (flying()) return;
+  feedCal(cal, radio.axes, radio.buttons, dt);
+  if (flying()) return calDone();
+  const name = calStep(cal);
+  show(...STEP_TEXT[name]);
+  $('next').disabled = name === 'range' && movedAxes(cal) < 4;
+}
+
+// ---- Frame ----
+const time = s => s == null ? '--' : s.toFixed(2);
+// The page is slow to change, so the lines are made once and only what is new is written
+const put = (el, text) => { if (el.shown !== text) el.textContent = el.shown = text; };
+function line(box, tag = 'div') {
+  const el = $(box).appendChild(document.createElement(tag)), name = el.appendChild(document.createElement('span'));
+  el.append(' ');
+  const value = el.appendChild(document.createElement('b'));
+  return Object.assign((label, v) => { put(name, label); put(value, v); }, { el });
+}
+const flightLines = [1, 2, 3, 4].map(() => line('flight')), kindLines = {}, dots = [...document.querySelectorAll('.stick i')];
+let locked = null, written = 0; // the kind of target that the arrow points at, null: the nearest of any kind
+for (const kind in KINDS) {
+  kindLines[kind] = line('laps', 'button');
+  kindLines[kind].el.onclick = () => { locked = locked === kind ? null : kind; written = 0; };
+}
+const lapLines = [1, 2, 3, 4, 5, 6].map(() => line('laps'));
+function point() {
+  if (locked && !left(locked)) locked = null;
+  let best = null, gap = Infinity;
+  for (const t of targets) if (!locked || t.kind === locked) {
+    const far = t.mesh.position.distanceTo(camera.position);
+    if (far < gap) { best = t; gap = far; }
+  }
+  $('arrow').hidden = !best;
+  if (!best) return;
+  const to = best.mesh.position, ahead = rotate([0, 0, -1], drone.q), top = rotate([0, 1, 0], drone.q), [fx, fz] = Math.hypot(ahead[0], ahead[2]) > 0.2 ? [ahead[0], ahead[2]] : [-ahead[1] * top[0], -ahead[1] * top[2]]; // looking straight down, "ahead" is where the top of the picture points
+  const x = to.x - drone.p[0], z = to.z - drone.p[2], up = Math.round(to.y - drone.p[1]);
+  $('needle').style.transform = `rotate(${Math.atan2(fx * z - fz * x, fx * x + fz * z)}rad)`;
+  put($('aim'), `${locked ? '🔒 ' : ''}${KINDS[best.kind][2]} · ${Math.round(gap)} מ׳${Math.abs(up) > 2 ? up > 0 ? ` · ${up} למעלה` : ` · ${-up} למטה` : ''}`);
+}
+function announce(kind) {
+  const el = $('hits').appendChild(document.createElement('div'));
+  el.textContent = `פגיעה! ${KINDS[kind][2]}`;
+  setTimeout(() => el.remove(), 1600);
+}
+function draw(sticks, acro) {
+  point();
+  const place = (i, x, y) => { dots[i].style.transform = `translate(${31 * x}px, ${-31 * y}px)`; };
+  place(0, sticks.yaw, sticks.throttle * 2 - 1);
+  place(1, sticks.roll, sticks.pitch);
+  if (performance.now() - written < 100) return;
+  written = performance.now();
+  [['מצב', acro ? 'ACRO' : 'ANGLE'], [turbo ? 'מהירות ×3' : 'מהירות', (Math.hypot(...drone.v) * 3.6).toFixed(0)], ['גובה', drone.p[1].toFixed(1)], ['מצערת', Math.round(sticks.throttle * 100) + '%']].forEach((l, i) => flightLines[i](...l));
+  for (const kind in KINDS) {
+    kindLines[kind](KINDS[kind][0], `${KINDS[kind][1] - left(kind)}/${KINDS[kind][1]}`);
+    kindLines[kind].el.ariaPressed = locked === kind;
+  }
+  [['זמן ציד', time(!targets.length ? huntTime : huntStart === null ? null : clock - huntStart)], ['שיא ציד', time(bestHunt)], ['שער', `${nextGate + 1}/${gates.length}`], ['הקפה', time(lapStart === null ? null : clock - lapStart)], ['אחרונה', time(lastLap)], ['שיא', time(bestLap)]].forEach((l, i) => lapLines[i](...l));
+  put($('notice'), !targets.length ? `כל המטרות הושמדו! ${time(huntTime)} שניות` : wet ? 'הרחפן נפל למים. לחץ R או השתמש במתג האיפוס' : drone.crashed ? 'הרחפן התהפך. לחץ R או השתמש במתג האיפוס' : drone.locked ? 'הורד את המצערת עד הסוף כדי להפעיל את המנועים' : !audio ? 'לחץ על המסך כדי להפעיל קול' : '');
+}
+
+const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), CAMERA_TILT);
+let last = performance.now(), owed = 0, loaded = false, pieces = 0, shaders, frames = 0; // pieces of the world to load at the start, frames drawn since they are all there
+function clearance(p) { // to the nearest thing the drone can hit
+  return Math.min(p[1] - land.floor(p[0], p[2]), World.rock(...p), ...[...World.grid.at(p), ...carBoxes].map(b => Math.hypot(...toLocal(p, b).map((n, i) => Math.max(0, Math.abs(n) - b.h[i])))));
+}
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  const missing = view.stream(drone.p, rotate([0, 0, -1], drone.q), loaded ? 3 : 30);
+  if (!loaded) loading.to(0.4 + 0.3 * (1 - missing / (pieces ||= missing || 1)), 'מציב בניינים ועצים');
+  if (!loaded && !missing) { loaded = true; newHunt(); drive(0); waves.step(0); hunt(0); } // everything that moves gets its place before the first picture
+  if (loaded) updateRadio(dt); else show('טוען את העולם…', '');
+  const active = loaded && radio && flying();
+  $('panel').hidden = active;
+  $('hud').hidden = !active;
+  if (active) {
+    const resetOn = switchOn(cal, 'reset', radio.axes, radio.buttons);
+    if (resetWasOn !== undefined && resetOn !== resetWasOn) reset(); // either direction, so a latching switch works too
+    resetWasOn = resetOn;
+    const sticks = readSticks(cal, radio.axes);
+    const acro = switchOn(cal, 'mode', radio.axes, radio.buttons);
+    turbo = switchOn(cal, 'speed', radio.axes, radio.buttons);
+    for (owed += dt; owed >= DT; owed -= DT) tick(sticks, acro);
+    drive(dt);
+    waves.step(dt);
+    hunt(dt);
+    draw(sticks, acro);
+  } else {
+    $('axes').innerHTML = (radio?.axes ?? []).map(v => `<div><i style="top:${50 - 48 * clamp(v, -1, 1)}%"></i></div>`).join('');
+  }
+  hum(dt, active);
+  sails.rotation.z = now / 1800;
+  camera.position.set(...drone.p);
+  camera.quaternion.set(...drone.q).multiply(tilt);
+  drawWaves();
+  wakes.draw(seaTime);
+  if (!loaded) return; // nobody sees the picture behind the loading screen, and drawing it took most of the time
+  if (!frames) { // Builds all shaders side by side while the page goes on, the first picture alone would build them one by one.
+    if (!shaders) { view.renderer.compile(view.scene, view.camera); shaders = view.renderer.info.programs; }
+    const left = shaders.filter(s => !s.isReady()).length;
+    loading.to(0.7 + 0.2 * (1 - left / shaders.length), 'מכין צבעים, אור וצללים');
+    if (left) return;
+  }
+  view.draw(drone.p, dt, clearance(drone.p));
+  if (frames > 7) return;
+  if (++frames > 2 && dt < 0.1) frames = 8; // the first pictures are slow, the flight is shown when they are smooth, or after 8 of them
+  loading.to(0.9 + frames / 80, 'מצייר את התמונה הראשונה');
+  if (frames === 8) loading.done();
+});
+</script>
+</body>
+</html>
