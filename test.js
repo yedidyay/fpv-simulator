@@ -141,3 +141,30 @@ assert(S.switchOn(saved, 'reset', ...radio({}, -1, true)) && !S.switchOn(saved, 
   for (let t = 0; t < 2; t += DT) S.step(d, still, false, DT, [], land);
   near(d.p[1], -1.6, 0.15, 'rests on the low ground');
 }
+
+// A console controller flies at once: hover in the middle, a worn stick does not drift, and a press works like a switch
+const pad = S.newPad(), sticks = (...axes) => S.readSticks(pad, axes);
+assert.equal(S.calStep(pad), undefined, 'a console controller needs no calibration');
+assert.deepEqual(sticks(0.1, -0.1, 0.08, 0.11), { throttle: HOVER, yaw: 0, pitch: 0, roll: 0 });
+assert.deepEqual(sticks(1, -1, 1, -1), { throttle: 1, yaw: 1, pitch: 1, roll: 1 });
+assert.deepEqual(sticks(-0.96, 0.96, -0.96, 0.96), { throttle: 0, yaw: -1, pitch: -1, roll: -1 });
+const press = (...down) => { const b = S.latch(pad, Array.from({ length: 17 }, (_, i) => down.includes(i))); return ['reset', 'mode', 'speed'].map(n => S.switchOn(pad, n, [], b)); };
+assert.deepEqual(press(0), [false, false, false], 'the press that wakes the controller does nothing');
+press();
+assert.deepEqual(press(3), [false, true, false]);
+assert.deepEqual(press(3), [false, true, false], 'holding a button is one press');
+assert.deepEqual(press(), [false, true, false], 'it stays on after the button springs back');
+assert.deepEqual(press(3, 5), [false, false, true]);
+
+// A console controller that the browser does not know goes through the wizard, though its throttle rests in the middle
+{
+  const cal = S.newCal(), feed = (axes, buttons = [false, false, false]) => { for (let i = 0; i < 60; i++) S.feedCal(cal, axes, buttons, 1 / 60); }, rest = [0.01, 0.01, 0, 0.01, 0];
+  for (const end of [-1, 1]) for (const i of [0, 1, 2, 4]) feed(rest.map((v, k) => k === i ? end : v));
+  for (const name of ['range', 'rest']) { feed(rest); assert.equal(S.calStep(cal), name); S.confirmCal(cal, rest, [false, false, false]); }
+  for (const [i, end] of [[1, -1], [0, 1], [4, -1], [2, 1]]) { feed(rest.map((v, k) => k === i ? end : v)); feed(rest); }
+  for (const i of [0, 1, 2]) { feed(rest); feed(rest, [0, 1, 2].map(k => k === i)); feed(rest); }
+  assert.equal(S.calStep(cal), undefined, 'every step was passed');
+  assert.deepEqual(S.readSticks(cal, rest), { throttle: HOVER, yaw: 0, pitch: 0, roll: 0 });
+  assert.deepEqual(S.readSticks(cal, [1, -1, 1, 0, -1]), { throttle: 1, yaw: 1, pitch: 1, roll: 1 });
+  near(S.readSticks(cal, [0, 1, 0, 0, 0]).throttle, 0, 1e-9, 'all the way down stops the motors');
+}

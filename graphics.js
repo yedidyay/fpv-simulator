@@ -864,7 +864,8 @@ function newView(THREE, World) {
     c.shown = true;
   }
   const doubles = chunks.filter(c => c.of), live = new Uint8Array(chunks.length), spots = new Float32Array(chunks.length * 5); // all in one row: thousands are looked at in every frame
-  chunks.forEach((c, i) => { c.i = i; spots.set([c.x, c.y, c.z, c.r, c.near], i * 5); });
+  const phone = matchMedia('(pointer: coarse)').matches; // its processor is slower: from less far away it shows the simple versions
+  chunks.forEach((c, i) => { c.i = i; spots.set([c.x, c.y, c.z, c.r, phone && c.near < Infinity ? Math.min(c.near, Math.max(60, c.near * 0.4)) : c.near], i * 5); });
   let work = null; // the piece that is being made now, for as many frames as it takes
   // Returns how many pieces near the drone are still missing
   function stream(p, ahead, budget) {

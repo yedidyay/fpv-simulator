@@ -273,7 +273,7 @@ globalThis.Effects = (() => {
     }
 
     // ---- One frame ----
-    const step = ladder(LAST, Math.min(LAST, +localStorage.getItem('quality') || 0)), was = new THREE.Vector3(), wasQ = new THREE.Quaternion(), q = new THREE.Quaternion(), qNow = new THREE.Quaternion(), back = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1), glide = (v, to, dt) => v < to ? Math.min(to, v + dt) : Math.max(to, v - dt);
+    const step = ladder(LAST, Math.min(LAST, +(localStorage.getItem('quality') ?? (matchMedia('(pointer: coarse)').matches ? REFLECTIONS : 0)) || 0)), was = new THREE.Vector3(), wasQ = new THREE.Quaternion(), q = new THREE.Quaternion(), qNow = new THREE.Quaternion(), back = new THREE.Matrix4(), one = new THREE.Vector3(1, 1, 1), glide = (v, to, dt) => v < to ? Math.min(to, v + dt) : Math.max(to, v - dt);
     let ratio = 1, haze = 1, blur = 1, thick = 1, sun = 1, deep = 1, shine = 1, first = true;
     const fx = { target, puff, level: 0, auto: true, on: { rays: 1, blur: 1, haze: 1, smoke: 1, rings: 1 }, draw };
     function draw(p, dt) {

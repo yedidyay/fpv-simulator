@@ -2,13 +2,14 @@
 <html lang="he" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
 <title>סימולטור FPV</title>
 <style>
   * { box-sizing: border-box; margin: 0; }
   body { height: 100vh; overflow: hidden; background: #9cc4dd; font: 18px/1.5 "Segoe UI", Arial, sans-serif; color: #fff; }
   canvas { position: fixed; inset: 0; display: block; }
-  #hud { position: fixed; inset: 0; pointer-events: none; font-weight: 600; text-shadow: 0 0 3px #000, 0 1px 3px #000; }
+  #hud { position: fixed; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); pointer-events: none; font-weight: 600; text-shadow: 0 0 3px #000, 0 1px 3px #000; }
   #hud > div { position: absolute; }
   #hud b { font: 700 22px Consolas, monospace; }
   #flight { top: 16px; right: 20px; }
@@ -24,7 +25,7 @@
   #hits div { width: fit-content; margin: 0 auto 6px; padding: 3px 16px; border-radius: 16px; background: #14212bd0; animation: hit 1.6s both; }
   @keyframes hit { 0% { opacity: 0; transform: translateY(8px); } 10%, 70% { opacity: 1; transform: none; } 100% { opacity: 0; } }
   #keys { bottom: 14px; right: 20px; font-size: 14px; }
-  #notice { top: 28%; left: 0; right: 0; text-align: center; font-size: 26px; }
+  #notice { top: 28%; left: 0; right: 0; padding: 0 230px; text-align: center; font-size: 26px; }
   #sticks { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 12px; direction: ltr; }
   .stick { position: relative; width: 76px; height: 76px; border: 1px solid #fffb; border-radius: 6px; background: #0004; }
   .stick i { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px; border-radius: 50%; background: #ffb020; }
@@ -40,6 +41,28 @@
   .goggles #hud b { font-size: 4.8vh; }
   .goggles #notice { font-size: 5.5vh; }
   .goggles :is(#keys, #sticks) { display: none; }
+  /* A phone: small text, and with no controller connected (.touch) the sticks grow under the thumbs */
+  #buttons { display: none; }
+  @media (pointer: coarse) {
+    body { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    #hud { font-size: 13px; }
+    #hud b { font-size: 15px; }
+    #hits { top: 84px; }
+    #notice { font-size: 17px; line-height: 1.3; padding: 0 165px; }
+    #needle { width: 34px; height: 34px; }
+    #keys, #laps > div { display: none; }
+    .touch #sticks { left: 24px; right: 24px; bottom: 24px; transform: none; justify-content: space-between; }
+    .touch .stick { width: 136px; height: 136px; border-radius: 50%; pointer-events: auto; }
+    .touch .stick::before { content: ""; position: absolute; inset: -24px; }
+    .touch .stick i { width: 44px; height: 44px; margin: -22px; pointer-events: none; }
+    .touch #buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; bottom: 16px; left: 190px; right: 190px; }
+    #buttons button { min-height: 40px; padding: 0 12px; border: 1px solid #fffb; border-radius: 8px; background: #14212b99; color: inherit; font: inherit; pointer-events: auto; }
+  }
+  @media (pointer: coarse) and (orientation: portrait) {
+    #arrow { top: 160px; }
+    #notice { top: 38%; padding: 0 20px; }
+    .touch #buttons { left: 16px; right: 16px; bottom: 200px; }
+  }
   [hidden] { display: none !important; }
   /* Loading screen. The page's main thread is busy meanwhile, so everything that moves is transform or opacity only: the compositor goes on alone. --u is a unit of the drawing, --p how much is loaded */
   #load { --p: 0; --u: max(.1vh, .056vw); position: fixed; inset: 0; z-index: 5; overflow: hidden; background: linear-gradient(#122c45, #2f6080 18%, #8fabaa 32%, #f0c08a 44%, #ffe0a8 54%); font: 18px/1.5 Rubik, "Segoe UI", Arial, sans-serif; transition: opacity .6s; }
@@ -155,7 +178,8 @@ for (const type of ['error', 'unhandledrejection']) addEventListener(type, e => 
   <div id="hits" role="status"></div>
   <div id="notice" role="status"></div>
   <div id="sticks"><div class="stick"><i></i></div><div class="stick"><i></i></div></div>
-  <div id="keys">לחיצה על סוג מטרה נועלת עליו את החץ · R איפוס · M השתקת הרחפן · G תצוגת גוגלס · C כיול מחדש</div>
+  <div id="buttons"><button>איפוס</button><button>מצב</button><button>מהירות</button><button>השתקה</button><button>מסך מלא</button></div>
+  <div id="keys">לחיצה על סוג מטרה נועלת עליו את החץ · R איפוס · M השתקת הרחפן · G תצוגת גוגלס<span id="recal"> · C כיול מחדש</span></div>
 </div>
 <main id="panel">
   <div aria-live="polite"><h1 id="title">טוען…</h1><p id="text"></p></div>
@@ -548,6 +572,7 @@ function startAudio() { // browsers allow sound only after a click or a key pres
 }
 addEventListener('keydown', startAudio);
 addEventListener('pointerdown', startAudio);
+addEventListener('pointerup', startAudio); // a finger may start sound only when it is lifted
 
 function hum(dt, active) {
   if (!audio || !dt) return;
@@ -595,16 +620,16 @@ function quack(from) {
 // ---- Radio ----
 const STEP_TEXT = {
   range: ['הזז את שני המקלות במעגלים גדולים', 'הגע עד הקצוות בכל הכיוונים. אל תיגע במתגים.', 'המשך'],
-  rest: ['הנח את המקלות במצב התחלה', 'מקל שמאל: למטה עד הסוף, ובאמצע לרוחב. מקל ימין: משוחרר באמצע.', 'המשך'],
+  rest: ['הנח את המקלות במצב התחלה', 'מקל שמאל: למטה עד הסוף, ובאמצע לרוחב. מקל ימין: משוחרר באמצע. בשלט קונסולה פשוט שחרר את שניהם.', 'המשך'],
   throttle: ['מקל שמאל: למעלה עד הסוף', 'החזק רגע.'],
   yaw: ['הזז את המקל השמאלי לצד ימין, עד הסוף', 'החזק רגע.'],
   pitch: ['מקל ימין: למעלה עד הסוף', 'החזק רגע.'],
   roll: ['הזז את המקל הימני לצד ימין, עד הסוף', 'החזק רגע.'],
-  mode: ['בחר מתג למצב טיסה', 'העבר מתג אחד והחזר אותו. הוא יחליף בין ANGLE (מתייצב לבד) ל־ACRO (ידני מלא).', 'דלג'],
-  reset: ['בחר מתג לאיפוס', 'העבר מתג אחר והחזר אותו. הוא יחזיר את הרחפן להתחלה.', 'דלג'],
-  speed: ['בחר מתג למהירות', 'העבר מתג אחר והחזר אותו. הוא יחליף בין מהירות רגילה למהירות ×3 (עד 250 קמ"ש).', 'דלג'],
+  mode: ['בחר מתג למצב טיסה', 'העבר מתג אחד והחזר אותו, או לחץ על כפתור. הוא יחליף בין ANGLE (מתייצב לבד) ל־ACRO (ידני מלא).', 'דלג'],
+  reset: ['בחר מתג לאיפוס', 'העבר מתג אחר והחזר אותו, או לחץ על כפתור אחר. הוא יחזיר את הרחפן להתחלה.', 'דלג'],
+  speed: ['בחר מתג למהירות', 'העבר מתג אחר והחזר אותו, או לחץ על כפתור אחר. הוא יחליף בין מהירות רגילה למהירות ×3 (עד 250 קמ"ש).', 'דלג'],
 };
-let radio = null, radioId, cal, muted = false, resetWasOn;
+let radio = null, radioId, held, cal, muted = false, resetWasOn;
 const flying = () => cal && !calStep(cal);
 const BETAFPV = /betafpv|0483.*5750/i;
 // On this radio "right" has the same sign on both sticks, so yaw follows roll however the wizard's yaw step went.
@@ -631,10 +656,22 @@ function calDone() {
   resetWasOn = undefined;
   reset();
 }
+// A phone with no controller flies with two sticks on the screen, which work like those of a console controller
+const touch = matchMedia('(pointer: coarse)').matches && { id: 'touch', pad: true, axes: [0, 0, 0, 0], buttons: Array(6).fill(false) };
+if (touch) document.querySelectorAll('.stick').forEach((el, i) => {
+  const put = (x, y) => touch.axes.splice(2 * i, 2, clamp(x, -1, 1), clamp(y, -1, 1));
+  el.onpointerdown = el.onpointermove = e => { const r = el.getBoundingClientRect(); put((e.clientX - r.left) / r.width * 2 - 1, (e.clientY - r.top) / r.height * 2 - 1); };
+  el.onpointerup = el.onpointercancel = () => put(0, 0);
+});
+const flip = name => { const { i } = cal.map[name]; cal.on[i] = !cal.on[i]; };
+[reset, () => flip('mode'), () => flip('speed'), () => { muted = !muted; }, fullScreen].forEach((act, i) => { $('buttons').children[i].onclick = act; });
+// A press on a console controller hands it the drone until it is gone, because others may be connected too
 function findRadio() {
-  const pads = navigator.getGamepads().filter(p => p?.connected);
-  const pad = pads.find(p => BETAFPV.test(p.id)) ?? pads[0];
-  return pad && { id: pad.id, axes: [...pad.axes], buttons: pad.buttons.map(b => b.pressed) };
+  const pads = navigator.getGamepads().filter(p => p?.connected && p.axes.length > 3), known = p => p.mapping === 'standard' && !BETAFPV.test(p.id);
+  const mine = pads.find(p => p.index === held);
+  if (!mine?.buttons.some(b => b.pressed)) held = (pads.find(p => known(p) && p.buttons.some(b => b.pressed)) ?? mine)?.index;
+  const pad = pads.find(p => p.index === held) ?? pads.find(p => BETAFPV.test(p.id)) ?? pads.find(known) ?? pads[0];
+  return !pad ? touch && { ...touch } : { id: pad.id, pad: known(pad), axes: [...pad.axes], buttons: pad.buttons.map(b => b.pressed) };
 }
 $('next').onclick = () => {
   if (!radio || flying()) return;
@@ -644,30 +681,36 @@ $('next').onclick = () => {
 addEventListener('keydown', e => {
   if (e.repeat || !radio) return;
   // e.code is the physical key, so this also works with a Hebrew keyboard layout
-  if (e.code === 'KeyC') startCal();
+  if (e.code === 'KeyC' && !cal.pad) startCal();
   if (e.code === 'KeyR') reset();
   if (e.code === 'KeyM') muted = !muted;
 });
 
 // Full screen with large text away from the edges, which small analog goggles crop and blur
-addEventListener('keydown', e => {
-  if (e.code !== 'KeyG' || e.repeat) return;
-  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();
-});
-addEventListener('fullscreenchange', () => document.body.classList.toggle('goggles', !!document.fullscreenElement));
+async function fullScreen() {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  await document.documentElement.requestFullscreen();
+  if (touch) screen.orientation.lock('landscape').catch(() => {}); // not every phone can
+}
+$('buttons').lastElementChild.hidden = !document.fullscreenEnabled; // an iPhone has no full screen for pages
+addEventListener('keydown', e => { if (e.code === 'KeyG' && !e.repeat) fullScreen(); });
+addEventListener('fullscreenchange', () => document.body.classList.toggle('goggles', !!document.fullscreenElement && !touch));
 
 function updateRadio(dt) {
   radio = findRadio();
   if (!radio) {
-    show('חבר את השלט', 'כבה את השלט, חבר אותו למחשב בכבל USB, לחץ על החלון הזה והזז מקל.');
+    show('חבר את השלט', 'לחץ על החלון הזה. שלט רחפן: כבה אותו, חבר בכבל USB והזז מקל. שלט קונסולה: חבר בכבל או בבלוטות׳ ולחץ על כפתור.');
     return;
   }
   if (radio.id !== radioId) {
     radioId = radio.id;
+    document.body.classList.toggle('touch', radioId === 'touch');
     resetWasOn = undefined;
-    cal = JSON.parse(localStorage.getItem('radio:' + radioId)) ?? newCal();
-    if (flying()) alignYaw();
+    cal = radio.pad ? newPad() : JSON.parse(localStorage.getItem('radio:' + radioId)) ?? newCal();
+    $('recal').hidden = !!cal.pad;
+    if (flying() && !cal.pad) alignYaw();
   }
+  if (cal.sprung && flying()) radio.buttons = latch(cal, radio.buttons);
   if (flying()) return;
   feedCal(cal, radio.axes, radio.buttons, dt);
   if (flying()) return calDone();
@@ -712,9 +755,14 @@ function announce(kind) {
   el.textContent = `פגיעה! ${KINDS[kind][2]}`;
   setTimeout(() => el.remove(), 1600);
 }
+const HELP = { // how to start the motors, how to reset
+  touch: ['גרור את המקל השמאלי למטה עד הסוף ושחרר, כדי להפעיל את המנועים', 'לחץ על "איפוס"'],
+  pad: ['משוך את המקל השמאלי למטה עד הסוף ושחרר, כדי להפעיל את המנועים. הכפתור התחתון מבין הארבעה: איפוס. העליון: מצב טיסה. כתף ימין: מהירות', 'לחץ על הכפתור התחתון מבין הארבעה'],
+  radio: ['הורד את המצערת עד הסוף כדי להפעיל את המנועים', 'לחץ R או השתמש במתג האיפוס'],
+};
 function draw(sticks, acro) {
   point();
-  const place = (i, x, y) => { dots[i].style.transform = `translate(${31 * x}px, ${-31 * y}px)`; };
+  const reach = radioId === 'touch' ? 68 : 31, place = (i, x, y) => { dots[i].style.transform = `translate(${reach * x}px, ${-reach * y}px)`; };
   place(0, sticks.yaw, sticks.throttle * 2 - 1);
   place(1, sticks.roll, sticks.pitch);
   if (performance.now() - written < 100) return;
@@ -725,7 +773,8 @@ function draw(sticks, acro) {
     kindLines[kind].el.ariaPressed = locked === kind;
   }
   [['זמן ציד', time(!targets.length ? huntTime : huntStart === null ? null : clock - huntStart)], ['שיא ציד', time(bestHunt)], ['שער', `${nextGate + 1}/${gates.length}`], ['הקפה', time(lapStart === null ? null : clock - lapStart)], ['אחרונה', time(lastLap)], ['שיא', time(bestLap)]].forEach((l, i) => lapLines[i](...l));
-  put($('notice'), !targets.length ? `כל המטרות הושמדו! ${time(huntTime)} שניות` : wet ? 'הרחפן נפל למים. לחץ R או השתמש במתג האיפוס' : drone.crashed ? 'הרחפן התהפך. לחץ R או השתמש במתג האיפוס' : drone.locked ? 'הורד את המצערת עד הסוף כדי להפעיל את המנועים' : !audio ? 'לחץ על המסך כדי להפעיל קול' : '');
+  const help = HELP[radioId === 'touch' ? 'touch' : cal.pad ? 'pad' : 'radio'];
+  put($('notice'), !targets.length ? `כל המטרות הושמדו! ${time(huntTime)} שניות` : wet || drone.crashed ? `${wet ? 'הרחפן נפל למים' : 'הרחפן התהפך'}. ${help[1]}` : drone.locked ? help[0] : !audio ? 'לחץ על המסך כדי להפעיל קול' : '');
 }
 
 const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), CAMERA_TILT);

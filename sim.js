@@ -290,7 +290,11 @@ function advance(cal, axes, buttons) {
 function confirmCal(cal, axes, buttons) {
   const name = calStep(cal);
   if (name === 'range' && movedAxes(cal) < 4) return;
-  if (name === 'rest') cal.rest = [...axes];
+  if (name === 'rest') {
+    cal.rest = [...axes];
+    // A radio's throttle rests at its end. When everything rests in the middle, this is a console controller that the browser does not know
+    cal.sprung = axes.every((v, i) => { const range = cal.max[i] - cal.min[i]; return range < 0.5 || Math.abs(v - (cal.max[i] + cal.min[i]) / 2) < 0.2 * range; });
+  }
   if (name === 'range' || name === 'rest' || SWITCHES.includes(name)) advance(cal, axes, buttons);
 }
 
@@ -301,7 +305,7 @@ function feedCal(cal, axes, buttons, dt) {
   });
   const name = calStep(cal);
   if (name === 'throttle' || name === 'yaw' || name === 'pitch' || name === 'roll') {
-    let best = -1, bestMove = name === 'throttle' ? 0.7 : 0.35;
+    let best = -1, bestMove = name === 'throttle' && !cal.sprung ? 0.7 : 0.35;
     axes.forEach((v, i) => {
       const range = cal.max[i] - cal.min[i], move = Math.abs(v - cal.rest[i]) / range;
       if (range > 0.5 && !isTaken(cal, 'axis', i) && move > bestMove) { best = i; bestMove = move; }
@@ -338,6 +342,7 @@ function readSticks(cal, axes) {
     const v = sign * move / Math.max(0.1, move > 0 ? cal.max[i] - cal.rest[i] : cal.rest[i] - cal.min[i]);
     return Math.abs(v) < 0.02 ? 0 : clamp(v, -1, 1);
   };
+  if (cal.sprung) return padSticks(cal.pad ? axes : [centred('yaw'), -centred('throttle'), centred('roll'), -centred('pitch')]);
   const { i, sign } = cal.map.throttle, travel = (axes[i] - cal.min[i]) / (cal.max[i] - cal.min[i]);
   return { throttle: clamp(sign > 0 ? travel : 1 - travel, 0, 1), yaw: centred('yaw'), pitch: centred('pitch'), roll: centred('roll') };
 }
@@ -346,6 +351,27 @@ function switchOn(cal, name, axes, buttons) {
   const m = cal.map[name];
   if (!m) return false;
   return m.kind === 'axis' ? Math.abs(axes[m.i] - m.off) > 0.4 : buttons[m.i] !== m.off;
+}
+
+// ---- Console controllers: the browser puts the sticks and buttons of all those it knows in one order, so they need no calibration ----
+const HOVER = (1 / THRUST_TO_WEIGHT) ** (1 / THRUST_CURVE);
+const PAD_DEAD = 0.12, PAD_END = 0.95; // worn springs do not come back to the exact centre, and some sticks stop short of the end
+const PAD_SWITCHES = { reset: 0, mode: 3, speed: 5 }; // the bottom and the top one of the four buttons, and the right shoulder
+const newPad = () => ({
+  pad: true, sprung: true, step: CAL_STEPS.length,
+  map: Object.fromEntries(Object.entries(PAD_SWITCHES).map(([name, i]) => [name, { kind: 'button', i, off: false }])),
+});
+// A spring holds the left stick in the middle, so that is where the drone hovers
+function padSticks(axes) {
+  const [yaw, down, roll, back] = axes.map(v => Math.sign(v) * clamp((Math.abs(v) - PAD_DEAD) / (PAD_END - PAD_DEAD), 0, 1) || 0);
+  return { throttle: down > 0 ? HOVER * (1 - down) : HOVER - (1 - HOVER) * down, yaw, pitch: -back || 0, roll };
+}
+// A button springs back and a switch stays, so every press turns the button on or off. One held from before does not count
+function latch(pad, buttons) {
+  pad.on ??= [];
+  buttons.forEach((v, i) => { if (v && pad.was && !pad.was[i]) pad.on[i] = !pad.on[i]; });
+  pad.was = buttons;
+  return buttons.map((v, i) => !!pad.on[i]);
 }
 
 // ---- Cars: each drives round a closed route, a list of points [x, y, z] about 1 m apart ----
@@ -459,4 +485,4 @@ function placeCar(car, dt, steer = 0) {
   car.pitch = Math.atan2(way[1], Math.hypot(way[0], way[2])) + car.lean;
 }
 
-if (typeof module !== 'undefined') module.exports = { newDrone, step, nearestOnWay, newDuck, alarmDuck, stepDuck, collide, collideRock, newCar, stepCars, speedsOn, passedGate, newCal, calStep, confirmCal, feedCal, readSticks, switchOn, rotate, rad, THRUST_TO_WEIGHT, THRUST_CURVE };
+if (typeof module !== 'undefined') module.exports = { newDrone, step, nearestOnWay, newDuck, alarmDuck, stepDuck, collide, collideRock, newCar, stepCars, speedsOn, passedGate, newCal, calStep, confirmCal, feedCal, readSticks, switchOn, newPad, latch, rotate, rad, THRUST_TO_WEIGHT, THRUST_CURVE };
