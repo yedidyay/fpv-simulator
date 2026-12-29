@@ -120,6 +120,14 @@ assert(top > 40 && top < 50 && slow < 1, `top speed ${top}, ${slow} s nearly sta
 const pace = race.cars.map((c, i) => (c.s - began[i]) / 300);
 fast.forEach((c, i) => assert(pace[race.cars.indexOf(c)] > 25, `car ${i} makes ${pace[i]} m/s`)); const calm = reds.map(c => pace[race.cars.indexOf(c)]); calm.forEach(v => assert(v > 25, `a red car keeps up with the race: ${v} m/s`));
 
+// They leave the track when nobody looks for them, and come back where it is free, without the one that was hit
+reds[0].target = { gone: true };
+assert(!R.chase(race, reds, false) && race.cars.length === 10 && race.cars.every(c => !c.duck), 'no red cars');
+for (let t = 0; t < 5; t += dt) R.stepRace(race, dt, null);
+assert(R.chase(race, reds, true) && !R.chase(race, reds, true) && race.cars.length === 12 && !race.cars.includes(reds[0]), 'two of three are back, once');
+{ const q = race.cars.map(rect); assert(!q.some((a, i) => q.some((b, j) => j < i && over(a, b))), 'not inside another car'); }
+reds[0].target.gone = false; assert(R.chase(race, reds, true) && race.cars.length === 13);
+
 // A drone that stays 5 m beside a red car: it goes faster than anybody in the race, and still hits nobody
 const chased = reds.map((c, i) => {
   const from = c.s; let sprint = 0, bumps = 0;

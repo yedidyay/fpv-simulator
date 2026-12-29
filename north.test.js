@@ -12,6 +12,14 @@ for (const [name, way] of Object.entries({ trunk: N.trunk, toRace: N.toRace, toW
   if (i) assert(Math.abs(y - way[i - 1][1]) / Math.hypot(x - way[i - 1][0], z - way[i - 1][2]) < 0.45, `${name} is not too steep at ${x | 0}, ${z | 0}`);
 });
 
+for (const [x, z, kind, what] of [[240, -1140, 3, 'snow'], [-250, 408, 2, 'the beach']]) assert.equal(World.soil(x, z), kind, what);
+const kinds = [0, 0, 0, 0], loose = [0, 0, 0, 0];
+for (let z = -300; z < 300; z += 0.5) kinds[World.soil(50, z)]++;
+for (const [x, , z] of N.toWoods) loose[World.soil(x, z)]++;
+assert(kinds[1] > 24 && kinds[1] < 240 && !kinds[2] && !kinds[3], `a town road is dry but for some puddles: ${kinds}`);
+assert(loose[2] > loose[1] && !loose[0], `the road to the woods is dust or mud: ${loose}`);
+assert.equal(World.puddle(3, 5), World.puddle(3 - 128, 5 + 64), 'the puddles repeat');
+
 const before = World.chunks.length, trees = N.plant();
 assert(trees.length > 25000 && trees.length < 60000, `trees: ${trees.length}`);
 assert(World.chunks.length > before, 'the forest comes in chunks');

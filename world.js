@@ -980,7 +980,19 @@ const World = (() => {
   // Roofs only exist once the shell is made.
   const perch = b => { load(b.shells.at(-1)); return b.perches[b.seed % b.perches.length]; };
 
-  return { SAILS: [-98, 11, 47.9], LAYERS, T, SHAPES, H, LAKE, FIELD, ROADS, LANE, EDGE, inLake, onRoad, free, roadHeight, routes, buildings, factories, HALLWAY, chunks, load, grid, shelters, perch, openings, EXTENT, HARBOUR, BEACH, COAST, floor, sheet, chunk, insides: [], areas: [], rng, pick };
+  // Puddles after the rain: a field of soft hills that repeats every POOL.size metres, with water where it is above 128. The shader reads the same numbers.
+  const POOL = { n: 256, size: 64 };
+  POOL.data = (() => {
+    const { n } = POOL, r = rng(7), hills = [[6, 0.55], [14, 0.3], [32, 0.15]].map(([k, strong]) => [k, strong, Float32Array.from({ length: k * k }, r)]), ease = t => t * t * (3 - 2 * t);
+    const field = Float32Array.from({ length: n * n }, (_, i) => hills.reduce((sum, [k, strong, h]) => {
+      const x = (i % n) / n * k, z = Math.floor(i / n) / n * k, a = x | 0, b = z | 0, c = (a + 1) % k, d = (b + 1) % k, u = ease(x - a), v = ease(z - b);
+      return sum + strong * ((h[b * k + a] * (1 - u) + h[b * k + c] * u) * (1 - v) + (h[d * k + a] * (1 - u) + h[d * k + c] * u) * v);
+    }, 0)), edge = [...field].sort((a, b) => a - b)[Math.floor(field.length * 0.92)];
+    return Uint8Array.from(field, v => Math.max(0, Math.min(255, 128 + (v - edge) * 900)));
+  })();
+  const puddle = (x, z) => { const at = v => Math.floor((v / POOL.size - Math.floor(v / POOL.size)) * POOL.n) % POOL.n; return POOL.data[at(z) * POOL.n + at(x)] > 128; };
+
+  return { POOL, puddle, SAILS: [-98, 11, 47.9], LAYERS, T, SHAPES, H, LAKE, FIELD, ROADS, LANE, EDGE, inLake, onRoad, free, roadHeight, routes, buildings, factories, HALLWAY, chunks, load, grid, shelters, perch, openings, EXTENT, HARBOUR, BEACH, COAST, floor, sheet, chunk, insides: [], areas: [], rng, pick };
 })();
 
 if (typeof module !== 'undefined') module.exports = World;

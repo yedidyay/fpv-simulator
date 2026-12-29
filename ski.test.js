@@ -76,7 +76,7 @@ fly('hotel, back stairs door', hotel, [-4, 1.3, 4.2], [-14, 1.3, 4.2], [-13.9, 1
 });
 
 // ---- A few minutes of the day: nobody of the crowd ends up in a wall ----
-const attribute = n => ({ array: new Float32Array(n) }), People = require('./people.js');
+const attribute = n => ({ array: new Float32Array(n), setUsage() {} }), People = require('./people.js');
 const view = { THREE: { Color: class {}, Object3D: class { position = { set() {} }; } }, camera: { matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 400, 10, -790, 1] } }, crowd: (rows, room) => ({ count: 0, instanceMatrix: attribute(16 * room), instanceColor: attribute(3 * room), setColorAt() {} }) };
 const crowd = People.create(W, view), folk = crowd.list.filter(p => p.group === 'ski'), marked = folk.filter(p => p.mark).length, went = new Set(); assert(folk.length >= area.people.length + 10, `${folk.length} in the crowd`);
 for (let i = 1; i <= 2400; i++) { // four minutes

@@ -221,16 +221,15 @@ const view = newView(THREE, World), { renderer, scene, camera, model, blob } = v
 const pick = list => list[Math.floor(Math.random() * list.length)];
 
 const gates = [[0, 1.3, -10, 0], [6, 1.3, -20, -45], [16, 1.8, -24, -90], [26, 2.6, -16, -145], [26, 1.3, -2, 180], [16, 1.3, 8, 90], [4, 1.8, 7, 50]]
-  .map(([x, y, z, yaw]) => ({ p: [x, y, z], yaw: rad(yaw), half: 0.8, material: new THREE.MeshStandardMaterial({ roughness: 0.5 }) }));
-for (const { p: [x, y, z], yaw, half, material } of gates) {
+  .map(([x, y, z, yaw]) => ({ p: [x, y, z], yaw: rad(yaw), half: 0.8 }));
+const gateBars = new THREE.InstancedMesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial({ roughness: 0.5 }), gates.length * 4), barAt = new THREE.Object3D(); // four bars each, all with one call
+gateBars.castShadow = gateBars.receiveShadow = true; scene.add(gateBars);
+for (const [i, { p: [x, y, z], yaw, half }] of gates.entries()) {
   const bar = 0.07, side = half + bar, top = y + side + bar;
-  for (const [dx, cy, w, h] of [[-side, top / 2, bar, top / 2], [side, top / 2, bar, top / 2], [0, y - side, side, bar], [0, y + side, side, bar]]) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(2 * w, 2 * h, 2 * bar), material);
-    mesh.position.set(x + dx * Math.cos(yaw), cy, z - dx * Math.sin(yaw));
-    mesh.rotation.y = yaw;
-    mesh.castShadow = mesh.receiveShadow = true;
-    scene.add(mesh);
-    World.grid.add({ p: mesh.position.toArray(), h: [w, h, bar], yaw });
+  for (const [k, [dx, cy, w, h]] of [[-side, top / 2, bar, top / 2], [side, top / 2, bar, top / 2], [0, y - side, side, bar], [0, y + side, side, bar]].entries()) {
+    barAt.position.set(x + dx * Math.cos(yaw), cy, z - dx * Math.sin(yaw)); barAt.rotation.y = yaw; barAt.scale.set(w, h, bar); barAt.updateMatrix();
+    gateBars.setMatrixAt(i * 4 + k, barAt.matrix);
+    World.grid.add({ p: barAt.position.toArray(), h: [w, h, bar], yaw });
   }
 }
 const sails = new THREE.Group();
@@ -250,7 +249,9 @@ const land = { rock: World.rock, floor: (x, z) => inShip(x, z)?.lo ?? World.floo
 const lives = World.areas.filter(a => a.live).map(a => a.live(view)); // what moves by itself in the areas around the town
 let drone, turbo = false, seenAt, wet, nextGate, lapStart, lastLap, bestLap, clock = 0;
 function paintGates() {
-  gates.forEach((g, i) => g.material.color.set(i === nextGate ? '#ff8a00' : '#e9eef2'));
+  const next = new THREE.Color('#ff8a00'), other = new THREE.Color('#e9eef2');
+  for (let i = 0; i < gateBars.count; i++) gateBars.setColorAt(i, i >> 2 === nextGate ? next : other);
+  gateBars.instanceColor.needsUpdate = true;
 }
 function reset() {
   drone = newDrone();
@@ -328,17 +329,32 @@ const SEA_PAINT = [0xf4f4f0, 0x2c5288, 0xf0d060, 0x2f8f8a];
 const calm = World.seaRoutes.filter((_, i) => i % 2), fast = World.seaRoutes.filter((_, i) => i % 2 === 0); // the red boats would get stuck behind the others
 calm.forEach((route, i) => { for (const at of [0.1, 0.6]) other('speedboat', route, route.length * at, 5 + i % 3 * 0.75, SEA_PAINT[(i + (at > 0.5)) % 4]); });
 const away = p => Math.hypot(p[0] - drone.p[0], p[2] - drone.p[2]);
-const FAR = 150, SELDOM = 0.06; // ducks and cars further away than this move about 15 times a second, to save time
+const FAR = 150, NEAR = 80, SELDOM = 0.06; // cars and ducks further away than this move about 15 times a second, to save time
 const BULK = { forklift: [0.6, 1.05, 1.3], speedboat: [1.1, 0.6, 3.2] }; // half sizes
 const REDS = 8; // on the streets of the town
-let carsOwed = 0.1; // the first call puts every car on its road
+const carsOwed = [0.1, 0.1, 0.1, 0.1]; // the far cars move in four groups that take turns, all of them in one picture made that picture late
+let group = 0, met = null; // met: the kind that was out in the last picture
+const isOut = c => !c.duck || locked === (c.kind ? 'boat' : 'car'); // the red ones are only there when they are looked for
 function drive(dt) {
   seaTime += dt;
+  if (met !== locked) { // red cars and boats come where the way is free
+    met = locked;
+    for (const c of cars) if (c.duck && isOut(c)) for (let k = 0; k < 40; k++) {
+      placeCar(c, 0);
+      if (!cars.some(o => o !== c && isOut(o) && Math.hypot(o.p[0] - c.p[0], o.p[2] - c.p[2]) < 9)) break;
+      c.at += 7;
+    }
+  }
   // shortcut: a near and a far car do not see each other and may overlap for a moment, share one list if that ever shows
-  const far = cars.filter(c => away(c.p) > FAR);
-  stepCars(cars.filter(c => !far.includes(c)), dt, drone.p, targets.filter(t => t.duck && away(t.duck.p) < FAR).map(t => t.duck.p).concat(crowd.crossing));
-  if ((carsOwed += dt) > SELDOM) { stepCars(far, carsOwed, drone.p, crowd.crossing); carsOwed = 0; }
-  for (const { mesh, wake, p, heading, pitch, kind, at, speed, turn = 0 } of cars) {
+  const out = cars.filter(isOut), far = out.filter(c => away(c.p) > FAR);
+  stepCars(out.filter(c => !far.includes(c)), dt, drone.p, targets.filter(t => t.duck && t.kind === locked && away(t.duck.p) < FAR).map(t => t.duck.p).concat(crowd.crossing));
+  carsOwed.forEach((_, i) => { carsOwed[i] += dt; });
+  for (let n = dt ? Math.min(4, Math.ceil(dt * 4 / SELDOM - 0.5)) : 4; n > 0; n--) { // one group at 60 pictures a second, more when it is slower, and all of them in the first call, which puts every car on its road
+    group = (group + 1) % 4;
+    stepCars(far, carsOwed[group], drone.p, crowd.crossing, c => cars.indexOf(c) % 4 === group);
+    carsOwed[group] = 0;
+  }
+  for (const { mesh, wake, p, heading, pitch, kind, at, speed, turn = 0 } of out) {
     const boat = kind === 'speedboat';
     mesh.position.set(...p);
     if (boat) mesh.position.y += 0.07 * Math.sin(clock * 2.1 + at * 0.2);
@@ -348,12 +364,12 @@ function drive(dt) {
   }
   carBoxes = cars.filter(c => !c.duck && away(c.p) < 8)
     .flatMap(({ p: [x, y, z], heading: yaw, kind }) => kind ? [{ p: [x, y + BULK[kind][1], z], h: BULK[kind], yaw }] : [{ p: [x, y + 0.62, z], h: [0.9, 0.36, 2.2], yaw }, { p: [x - 0.4 * Math.sin(yaw), y + 1.15, z - 0.4 * Math.cos(yaw)], h: [0.75, 0.32, 1.1], yaw }]);
-  for (const l of lives) { l.step(dt, drone.p); for (const b of l.boxes ?? []) if (Math.hypot(b.p[0] - drone.p[0], b.p[2] - drone.p[2]) < 8 + Math.hypot(b.h[0], b.h[2])) carBoxes.push(b); }
+  for (const l of lives) { l.step(dt, drone.p, locked === 'car'); for (const b of l.boxes ?? []) if (Math.hypot(b.p[0] - drone.p[0], b.p[2] - drone.p[2]) < 8 + Math.hypot(b.h[0], b.h[2])) carBoxes.push(b); }
 }
 
 // ---- Search and destroy: ducks, balloons, red cars that a duck drives, orange boxes and cameras ----
 const KINDS = { duck: ['ברווזים', 55, 'ברווז'], balloon: ['בלונים', 30, 'בלון'], car: ['ברווזים נוהגים', 8, 'ברווז נוהג'], crate: ['קופסאות כתומות', 35, 'קופסה כתומה'], camera: ['מצלמות', 35, 'מצלמה'], boat: ['סירות אדומות', 4, 'סירה אדומה'], person: ['אנשים מסומנים', 25, 'אדם מסומן'] };
-const SEEN = { duck: 160, balloon: 600, car: 260, crate: 60, camera: 160, boat: 600 }; // further away than this they are too small to see, or behind walls
+const SEEN = { duck: 160, balloon: 600, car: 260, crate: 60, camera: 110, boat: 600, wing: 60 }; // further away than this they are too small to see, or behind walls
 const RED = 0xe01b22, ORANGE = 0xff7a10;
 const FEATHERS = [[0x8a6d4f, 0x1f7a4d, 0x5f4a36], [0xf4f2ea, 0xf4f2ea, 0xe2ded2], [0xf6d13b, 0xf6d13b, 0xe0b424]];
 const duckBody = ([body, head]) => [['ball', T.fabric, body, 0, 0.26, 0, 0.5, 0.42, 0.84], ['ball', T.fabric, body, 0, 0.3, -0.2, 0.42, 0.4, 0.44], ['cone', T.fabric, body, 0, 0.36, 0.47, 0.22, 0.32, 0.1, 1.2],
@@ -463,6 +479,7 @@ function newHunt() {
     mesh.rotation.y = yaw;
     add('camera', mesh, { reach: 0.55, color: '#dfe3e6', phase: Math.random() * 6 });
   }
+  for (const t of targets) t.mesh.visible = false; // until its kind is chosen
 }
 
 const bits = [], bitShape = new THREE.PlaneGeometry(0.06, 0.04);
@@ -479,34 +496,39 @@ function burst(p, color, count) {
 const left = kind => targets.filter(t => t.kind === kind).length;
 function hunt(dt) {
   if (huntStart === null && !drone.grounded) huntStart = clock;
-  const ducks = targets.filter(t => t.kind === 'duck').map(t => t.duck);
   // The harder the motors work, the further away the drone is heard
   const hearing = drone.locked || drone.crashed || wet ? 3 : 8 + 20 * Math.sqrt(drone.thrust / (9.81 * THRUST_TO_WEIGHT));
-  crowd.step(dt, drone, hearing);
+  crowd.step(dt, drone, hearing, locked === 'person');
   const cameFrom = seenAt;
   seenAt = drone.p;
   for (const t of targets) {
+    if (t.kind !== locked) { t.mesh.visible = false; continue; } // only the chosen kind is there
     if (t.kind === 'duck') {
       const d = t.duck, calm = d.mode === 'routine';
       t.owed += dt;
-      if (away(d.p) < FAR || t.owed > SELDOM) { stepDuck(d, drone.p, t.owed, World.grid.at(d.p), shelters, hearing); t.owed = 0; }
+      if (away(d.p) < NEAR || t.owed > SELDOM) { stepDuck(d, drone.p, t.owed, World.grid.at(d.p), shelters, hearing); t.owed = 0; }
       if (calm && d.mode === 'alert') { // it calls, and the ducks around it take shelter too
         quack(d.p);
-        ducks.filter(o => Math.hypot(o.p[0] - d.p[0], o.p[2] - d.p[2]) < 15).forEach(alarmDuck);
+        targets.filter(o => o.duck && Math.hypot(o.duck.p[0] - d.p[0], o.duck.p[2] - d.p[2]) < 15).forEach(o => alarmDuck(o.duck));
       }
-      const speed = Math.hypot(d.v[0], d.v[2]), resting = d.mode === 'routine' && speed < 1;
       t.mesh.position.set(...d.p);
-      t.mesh.rotation.y = speed > 0.3 ? Math.atan2(-d.v[0], -d.v[2]) : d.heading + Math.PI;
-      t.mesh.rotation.x = resting && d.act === 'eat' ? -0.35 * Math.max(0, Math.sin(d.clock * 5)) : 0;
-      t.mesh.scale.y = d.mode === 'hide' || resting && d.act === 'sleep' ? 0.75 : 1;
-      const flap = speed > 2 || d.p[1] > 0.3 && !d.grounded ? Math.sin(d.clock * 24) * 0.8 : -1.3;
-      t.mesh.wings.forEach((w, i) => { w.rotation.z = (i ? 1 : -1) * flap; });
-      t.mesh.shade.visible = d.grounded;
+      if (t.mesh.visible = away(d.p) < SEEN.duck) { // the others need no pose
+        const speed = Math.hypot(d.v[0], d.v[2]), resting = d.mode === 'routine' && speed < 1;
+        t.mesh.rotation.y = speed > 0.3 ? Math.atan2(-d.v[0], -d.v[2]) : d.heading + Math.PI;
+        t.mesh.rotation.x = resting && d.act === 'eat' ? -0.35 * Math.max(0, Math.sin(d.clock * 5)) : 0;
+        t.mesh.scale.y = d.mode === 'hide' || resting && d.act === 'sleep' ? 0.75 : 1;
+        const flap = speed > 2 || d.p[1] > 0.3 && !d.grounded ? Math.sin(d.clock * 24) * 0.8 : -1.3;
+        t.mesh.wings.forEach((w, i) => { w.visible = away(d.p) < SEEN.wing; w.rotation.z = (i ? 1 : -1) * flap; });
+        t.mesh.shade.visible = d.grounded;
+      }
     } else if (t.kind === 'balloon') {
       const a = clock * 0.4 + t.phase;
       t.mesh.position.set(t.base[0] + 2 * Math.sin(a), t.base[1] + 0.8 * Math.sin(a * 1.7), t.base[2] + 2 * Math.cos(a));
     }
-    if (t.kind === 'camera') t.mesh.head.rotation.y = Math.sin(clock * 0.5 + t.phase) * 0.9;
+    if (t.kind === 'camera' && t.mesh.visible) t.mesh.head.rotation.y = Math.sin(clock * 0.5 + t.phase) * 0.9;
+    const gone = Math.hypot(t.mesh.position.x - drone.p[0], t.mesh.position.z - drone.p[2]);
+    t.mesh.visible = gone < SEEN[t.kind];
+    if (gone > 40) { if (t.mesh.visible) view.light(t.mesh, t.mesh.position); continue; } // too far to be hit in this frame
     const middle = t.mesh.position.clone().add(new THREE.Vector3(0, { duck: 0.3, car: 1, crate: 0, camera: 0.45 }[t.kind] ?? 0, 0)), at = middle.toArray(), here = nearestOnWay(cameFrom, drone.p, at), gap = at.map((n, i) => here[i] - n);
     if (t.size) { // a box is hit on its surface
       const [w, h, d] = t.size;
@@ -523,7 +545,6 @@ function hunt(dt) {
       if (t.duck || t.kind === 'car') quack(drone.p);
       if (!t.duck) pop();
     }
-    t.mesh.visible = away(t.mesh.position.toArray()) < SEEN[t.kind];
     if (t.mesh.visible) view.light(t.mesh, t.mesh.position);
   }
   targets = targets.filter(t => !t.gone);
@@ -730,7 +751,7 @@ function line(box, tag = 'div') {
   return Object.assign((label, v) => { put(name, label); put(value, v); }, { el });
 }
 const flightLines = [1, 2, 3, 4].map(() => line('flight')), kindLines = {}, dots = [...document.querySelectorAll('.stick i')];
-let locked = null, written = 0; // the kind of target that the arrow points at, null: the nearest of any kind
+let locked = null, written = 0; // the kind of target that is out there and that the arrow points at, null: none
 for (const kind in KINDS) {
   kindLines[kind] = line('laps', 'button');
   kindLines[kind].el.onclick = () => { locked = locked === kind ? null : kind; written = 0; };
@@ -739,16 +760,17 @@ const lapLines = [1, 2, 3, 4, 5, 6].map(() => line('laps'));
 function point() {
   if (locked && !left(locked)) locked = null;
   let best = null, gap = Infinity;
-  for (const t of targets) if (!locked || t.kind === locked) {
+  for (const t of targets) if (t.kind === locked) {
     const far = t.mesh.position.distanceTo(camera.position);
     if (far < gap) { best = t; gap = far; }
   }
-  $('arrow').hidden = !best;
-  if (!best) return;
+  $('arrow').hidden = !targets.length;
+  $('needle').toggleAttribute('hidden', !best);
+  if (!best) return put($('aim'), 'לחץ על סוג מטרה ברשימה והוא יופיע בעולם');
   const to = best.mesh.position, ahead = rotate([0, 0, -1], drone.q), top = rotate([0, 1, 0], drone.q), [fx, fz] = Math.hypot(ahead[0], ahead[2]) > 0.2 ? [ahead[0], ahead[2]] : [-ahead[1] * top[0], -ahead[1] * top[2]]; // looking straight down, "ahead" is where the top of the picture points
   const x = to.x - drone.p[0], z = to.z - drone.p[2], up = Math.round(to.y - drone.p[1]);
   $('needle').style.transform = `rotate(${Math.atan2(fx * z - fz * x, fx * x + fz * z)}rad)`;
-  put($('aim'), `${locked ? '🔒 ' : ''}${KINDS[best.kind][2]} · ${Math.round(gap)} מ׳${Math.abs(up) > 2 ? up > 0 ? ` · ${up} למעלה` : ` · ${-up} למטה` : ''}`);
+  put($('aim'), `🔒 ${KINDS[best.kind][2]} · ${Math.round(gap)} מ׳${Math.abs(up) > 2 ? up > 0 ? ` · ${up} למעלה` : ` · ${-up} למטה` : ''}`);
 }
 function announce(kind) {
   const el = $('hits').appendChild(document.createElement('div'));
@@ -778,7 +800,7 @@ function draw(sticks, acro) {
 }
 
 const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), CAMERA_TILT);
-let last = performance.now(), owed = 0, loaded = false, pieces = 0, shaders, frames = 0; // pieces of the world to load at the start, frames drawn since they are all there
+let last = performance.now(), owed = 0, loaded = false, pieces = 0, shaders, ready = 0, frames = 0; // pieces of the world to load at the start, when the shaders were there, frames drawn since
 function clearance(p) { // to the nearest thing the drone can hit
   return Math.min(p[1] - land.floor(p[0], p[2]), World.rock(...p), ...[...World.grid.at(p), ...carBoxes].map(b => Math.hypot(...toLocal(p, b).map((n, i) => Math.max(0, Math.abs(n) - b.h[i])))));
 }
@@ -819,6 +841,8 @@ renderer.setAnimationLoop(() => {
     const left = shaders.filter(s => !s.isReady()).length;
     loading.to(0.7 + 0.2 * (1 - left / shaders.length), 'מכין צבעים, אור וצללים');
     if (left) return;
+    ready ||= now;
+    if (view.photosLeft() && now - ready < 5000) return; // photos that reach the graphics card in the middle of a flight stop the picture for a second or more. A slow connection does not hold up the start
   }
   view.draw(drone.p, dt, clearance(drone.p));
   if (frames > 7) return;

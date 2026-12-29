@@ -429,14 +429,15 @@ function runAway(car, cars, dt, walkers) {
   car.side = side;
   return { goal, blocked, steer: Math.atan2(slide, Math.max(4, car.speed)) };
 }
-// from: the drone. walkers: ducks, which cars stop for
-function stepCars(cars, dt, from, walkers = []) {
+// from: the drone. walkers: ducks, which cars stop for. moves: which cars take their step now, the others are only in the way
+function stepCars(cars, dt, from, walkers = [], moves = () => true) {
   const near = (a, b, d) => { const x = a[0] - b[0], z = a[2] - b[2]; return x * x + z * z < d * d && Math.abs(a[1] - b[1]) < 1.5; }; // Math.hypot is several times slower
   const isRed = c => c.duck && !c.kind, reds = cars.filter(isRed); // they come fast, so they are seen from further away
   const xs = Float64Array.from(cars, c => c.p[0]), zs = Float64Array.from(cars, c => c.p[2]);
   const close = cars.map(() => []); // most pairs are far apart, so these are found first
   for (let i = 0; i < cars.length; i++) for (let j = 0; j < i; j++) { const d = isRed(cars[i]) || isRed(cars[j]) ? 45 : 24; if (Math.abs(xs[i] - xs[j]) < d && Math.abs(zs[i] - zs[j]) < d) { close[i].push(j); close[j].push(i); } }
   cars.forEach((car, i) => {
+    if (!moves(car)) return;
     const red = isRed(car);
     if (red) car.scared = Math.hypot(...car.p.map((n, k) => n - from[k])) < ESCAPE.sees ? ESCAPE.keeps : car.scared - dt;
     car.ran = car.scared > 0 ? car.ran + dt : 0;

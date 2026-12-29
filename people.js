@@ -592,7 +592,7 @@ const People = (() => {
     const twice = new Set(['upperArm', 'foreArm', 'thigh', 'shin']), dogCount = list.filter(p => p.dog).length, packCount = list.filter(p => p.pack).length;
     const parts = Object.fromEntries(MODEL.map(({ name, rows }) => {
       const room = name === 'ring' ? MARKED : name === 'dog' ? dogCount : name === 'dogLeg' ? dogCount * 4 : name === 'pack' ? packCount : name === 'pole' ? packCount * 2 : list.length * (twice.has(name) ? 2 : name === 'farLimb' ? 4 : 1), mesh = view.crowd(rows, max(1, room));
-      mesh.setColorAt(0, new view.THREE.Color()); mesh.count = 0; mesh.name = name;
+      mesh.setColorAt(0, new view.THREE.Color()); mesh.instanceColor.setUsage(view.THREE.DynamicDrawUsage); mesh.count = 0; mesh.name = name;
       if (name === 'ring') mesh.castShadow = false;
       return [name, mesh];
     }));
@@ -656,12 +656,12 @@ const People = (() => {
 
     const crossing = []; // where people are on the road: the cars wait for them
     let frame = 0;
-    function step(dt, drone, noise = 20) {
+    function step(dt, drone, noise = 20, marks = true) { // marks: the marked ones are there too
       const from = drone.p ?? drone, eye = view.camera.matrixWorld.elements;
       frame++; crossing.length = 0; search(from, dt);
       for (const m of meshes) m.count = 0;
       for (const p of list) {
-        if (p.mark?.gone) continue;
+        if (p.mark && (p.mark.gone || !marks)) continue;
         const d = hypot(p.at[0] - from[0], p.at[1] + 1.2 - from[1], p.at[2] - from[2]);
         p.owed += dt; p.clock += dt;
         if (d < SEEN || (frame + p.id) % 8 === 0) { // far away people take turns

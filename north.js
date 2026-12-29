@@ -83,7 +83,7 @@
     const nearest = new Map(), reach = w / 2 + CELL * 1.42;
     way.forEach(([x, z], s) => around(x, z, reach + soft, (i, a, b) => { const d = hypot(a - x, b - z); if (d < (nearest.get(i)?.[0] ?? 1e9)) nearest.set(i, [d, up[s]]); }));
     for (const [i, [d, h]] of nearest) if (inside(X0 + i % NX * CELL, Z0 + floor(i / NX) * CELL)) high[i] = mix(h, high[i], smooth(reach, reach + soft, d));
-    for (const [x, z] of way) { const key = cellOf(x, z); if (!cells.has(key)) cells.set(key, []); cells.get(key).push([x, z, w / 2]); }
+    for (const [x, z] of way) { const key = cellOf(x, z); if (!cells.has(key)) cells.set(key, []); cells.get(key).push([x, z, w / 2, kind === 'dirt' || kind === 'trail']); }
     paths.push({ way, w, kind });
     const laid = way.map(([x, z]) => [x, 0, z]);
     roads.push(laid); settle();
@@ -120,6 +120,14 @@
   }
 
   const snow = (x, z, h = height(x, z)) => max(smooth(60, 190, x + 45 * noise(x / 40, z / 40)) * smooth(-655, -760, z), smooth(118, 150, h + 9 * noise(x / 30, z / 30))); // 0..1
+  // What flies up from the ground when the air of the rotors or a wheel gets there: 0 nothing, 1 water, 2 dust, 3 snow (the kinds of puff in effects.js)
+  const level = (x, z) => hypot(World.floor(x + 1, z) - World.floor(x - 1, z), World.floor(x, z + 1) - World.floor(x, z - 1)) < 0.28; // no water stands on a slope
+  World.soil = (x, z) => {
+    if (snow(x, z) > 0.5) return 3;
+    if (World.sandy?.(x, z)) return 2;
+    for (let i = -1; i < 2; i++) for (let k = -1; k < 2; k++) for (const [a, b, r, loose] of cells.get(cellOf(x + i * 16, z + k * 16)) ?? []) if (hypot(a - x, b - z) < r) return World.puddle(x, z) && level(x, z) ? 1 : loose ? 2 : 0;
+    return World.onRoad(x, z, -2.2) && World.puddle(x, z) ? 1 : 0;
+  };
   const woods = (x, z) => inside(x, z) ? smooth(4, 60, min(FLAT.z - z, 1e9) > 0 || abs(x) > FLAT.x ? hypot(max(0, FLAT.z - z), max(0, abs(x) - FLAT.x)) : 0) * smooth(-0.42, -0.12, waves(x + 400, z, 150, 2)) * (1 - smooth(200, 320, z)) * (hypot(max(RACE.x0 - x, 0, x - RACE.x1), max(RACE.z0 - z, 0, z - RACE.z1)) > 6 ? 1 : 0) : 0; // 0..1, open meadows between the trees
 
   // ---- The roads that join the areas ----

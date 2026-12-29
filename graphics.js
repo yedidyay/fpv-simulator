@@ -89,38 +89,40 @@ function newView(THREE, World) {
   if (sharp) gl.texParameterf(gl.TEXTURE_2D_ARRAY, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 6);
   Object.assign(renderer.properties.get(photos), { __webglTexture: array, __webglInit: true });
 
+  const puddles = new THREE.DataTexture(World.POOL.data, World.POOL.n, World.POOL.n, THREE.RedFormat);
+  puddles.wrapS = puddles.wrapT = THREE.RepeatWrapping; puddles.magFilter = THREE.LinearFilter; puddles.minFilter = THREE.LinearMipmapLinearFilter; puddles.generateMipmaps = puddles.needsUpdate = true; puddles.anisotropy = 4;
   const shared = {
-    photos: { value: photos }, time: { value: 0 },
-    gain: { value: LIST.map(() => new THREE.Vector3(1, 1, 1)) }, flatColour: { value: LIST.map(s => new THREE.Vector3(...s.flat)) },
-    ready: { value: LIST.map(() => 0) }, rough: { value: LIST.map(s => s.rough) }, bumpy: { value: LIST.map(s => s.bump) },
+    photos: { value: photos }, time: { value: 0 }, puddles: { value: puddles },
+    gain: { value: new Float32Array(LIST.length * 3).fill(1) }, flatColour: { value: new Float32Array(LIST.flatMap(s => s.flat)) }, // flat: three.js copies an array of vectors again and again
+    ready: { value: new Float32Array(LIST.length) }, rough: { value: new Float32Array(LIST.map(s => s.rough)) }, bumpy: { value: new Float32Array(LIST.map(s => s.bump)) },
   };
-  const uploads = []; // [layer, canvas]
-  LIST.forEach(({ photo, pattern }, layer) => {
-    if (!photo) return;
-    const image = new Image();
-    image.crossOrigin = 'anonymous';
-    image.onload = () => {
-      const canvas = document.createElement('canvas'), dot = document.createElement('canvas'), small = dot.getContext('2d', { willReadFrequently: true });
-      canvas.width = canvas.height = PX; dot.width = dot.height = 32;
-      canvas.getContext('2d').drawImage(image, 0, 0, PX, PX);
-      small.drawImage(canvas, 0, 0, 32, 32);
-      const sum = [0, 0, 0], { data } = small.getImageData(0, 0, 32, 32);
-      data.forEach((n, i) => { if (i % 4 < 3) sum[i % 4] += (n / 255) ** 2.2 / 1024; });
-      if (pattern) shared.gain.value[layer].set(...sum.map(n => 1 / n)); // average becomes white
-      else { const f = LIST[layer].flat, k = (f[0] + f[1] + f[2]) / (sum[0] + sum[1] + sum[2]); shared.gain.value[layer].set(k, k, k); }
-      uploads.push([layer, canvas]);
+  const uploads = []; // strips of photos, and after the last strip of each photo its layer
+  const painter = `const c = new OffscreenCanvas(${PX}, ${PX}).getContext('2d', { willReadFrequently: true });
+    onmessage = async ({ data: [url, layer] }) => { let levels = null; try {
+      const a = await fetch(url); if (!a.ok) throw 0; const b = await createImageBitmap(await a.blob()); c.drawImage(b, 0, 0, ${PX}, ${PX}); b.close(); levels = [c.getImageData(0, 0, ${PX}, ${PX}).data];
+      ${look.smaller('Math.sqrt((p * p + q * q + r * r + t * t) / 4)')}
+    } catch {} postMessage([layer, levels], levels ? levels.map(l => l.buffer) : []); };`;
+  let left = 0; // photos on their way
+  try { // in a worker, so the game never waits; without it everything keeps its flat colour
+    const worker = new Worker(URL.createObjectURL(new Blob([painter])));
+    worker.onmessage = ({ data: [layer, levels] }) => {
+      if (!--left) worker.terminate();
+      if (!levels) return;
+      const sum = [0, 0, 0];
+      levels.find(l => l.length === 4096).forEach((n, i) => { if (i % 4 < 3) sum[i % 4] += (n / 255) ** 2.2 / 1024; }); // 32 x 32
+      if (LIST[layer].pattern) shared.gain.value.set(sum.map(n => 1 / n), layer * 3); // average becomes white
+      else { const f = LIST[layer].flat, k = (f[0] + f[1] + f[2]) / (sum[0] + sum[1] + sum[2]); shared.gain.value.set([k, k, k], layer * 3); }
+      uploads.push(...look.strips(levels, layer), layer);
     };
-    image.src = `https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/${photo}/${photo}_diff_1k.jpg`;
-  });
+    LIST.forEach(({ photo }, layer) => { if (photo) { left++; worker.postMessage([`https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/${photo}/${photo}_diff_1k.jpg`, layer]); } });
+  } catch {}
+  let room = Infinity; // bytes per picture. Before the first one, still behind the loading screen, everything that is there
   function upload() {
-    const next = uploads.shift();
-    if (!next) return false;
-    renderer.state.bindTexture(gl.TEXTURE_2D_ARRAY, array);
-    for (const [k, v] of [[gl.UNPACK_FLIP_Y_WEBGL, false], [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [gl.UNPACK_ALIGNMENT, 4]]) gl.pixelStorei(k, v);
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, next[0], PX, PX, 1, gl.RGBA, gl.UNSIGNED_BYTE, next[1]);
-    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-    shared.ready.value[next[0]] = 0.001;
-    return true;
+    for (let sent = 0; uploads.length && sent < room;) {
+      const next = uploads.shift();
+      if (next.length) { look.put(array, next); sent += next[5].length; } else shared.ready.value[next] = 0.001;
+    }
+    room = 500000;
   }
 
   const { COAST, HARBOUR } = World, SEA = -1.6, MAP = 2400, SPAN = 1200, NORTHWARD = 120, N = World.NORTH, growth = document.createElement('canvas'), field = growth.getContext('2d', { willReadFrequently: true }), growthMap = new THREE.CanvasTexture(growth);
@@ -137,7 +139,7 @@ function newView(THREE, World) {
   waysMap.flipY = false; waysMap.generateMipmaps = true; waysMap.anisotropy = 8;
 
   // ---- The one material ----
-  function dress(material, { glass = false, indoor = false, land = false } = {}) {
+  function dress(material, { glass = false, indoor = false, land = false, lines = false } = {}) {
     material.onBeforeCompile = shader => {
       Object.assign(shader.uniforms, shared, look.uniforms, land && { growth: { value: growthMap } });
       shader.vertexShader = shader.vertexShader
@@ -151,7 +153,7 @@ function newView(THREE, World) {
           precision highp sampler2DArray;
           uniform sampler2DArray photos; uniform vec3 gain[${LIST.length}]; uniform vec3 flatColour[${LIST.length}]; uniform float ready[${LIST.length}]; uniform float rough[${LIST.length}]; uniform float bumpy[${LIST.length}];
           varying vec3 vTint; varying vec2 vSpot; varying vec3 vPlace; varying float vRoom; flat varying int vLayer;
-          float grain, shade; ${NOISE}
+          float grain, shade, wet = 0.; uniform sampler2D puddles; ${NOISE}
           ${land ? `varying vec2 vWild; uniform sampler2D growth, ways; int lay;
           vec3 skin(int l, vec2 at, vec2 dx, vec2 dy) { return mix(flatColour[l], mix(textureGrad(photos, vec3(at, float(l)), dx, dy).rgb, textureGrad(photos, vec3(at.yx * .21, float(l)), dx.yx * .21, dy.yx * .21).rgb, .45) * gain[l], ready[l]); } // a photo that is not there yet is black` : ''}`)
         .replace('#include <map_fragment>', `
@@ -182,10 +184,16 @@ function newView(THREE, World) {
               vec2 a = vPlace.zy / 6., b = vPlace.xy / 6.; float turn = smoothstep(-.15, .15, abs(rise.x) - abs(rise.z));
               c = mix(c, mix(skin(${T.rock}, b, dFdx(b), dFdy(b)), skin(${T.rock}, a, dFdx(a), dFdy(a)), turn) * vec3(.62, .74, .92) * (.7 + .6 * wide), steep); if (steep > .5) { lay = ${T.rock}; carveAt = turn > .5 ? a : b; carveX = turn > .5 ? dFdx(a) : dFdx(b); carveY = turn > .5 ? dFdy(a) : dFdy(b); }
             }
-            if (white > .01) { c = mix(c, skin(${T.snow}, at, dx, dy) * vec3(.70, .75, .82) * (.9 + .14 * wide), white); if (white > .5) lay = ${T.snow}; }
+            if (white > .01) { c = mix(c, skin(${T.snow}, at, dx, dy) * vec3(.70, .75, .82) * (.9 + .14 * wide), white); if (white > .5) { lay = ${T.snow}; carveAt = at; carveX = dx; carveY = dy; } }
             diffuseColor.rgb = c;
           }` : ''}
-          vec3 worldNormal = normalize(cross(dFdx(vPlace), dFdy(vPlace)));
+          vec3 stepX = dFdx(vPlace), stepY = dFdy(vPlace), worldNormal = normalize(cross(stepX, stepY));
+          ${glass || indoor ? '' : `int below = ${land ? 'lay' : 'vLayer'};
+          float upright = ${land ? 'inverseTransformDirection(normalize(vNormal), viewMatrix).y' : 'worldNormal.y'};
+          if (upright > .985 && vRoom < .5 && (below == ${T.asphalt} || below == ${T.dirt}${lines ? ` || below == ${T.paint}` : ''}) && !(vPlace.x > ${N.RACE.x0}. && vPlace.x < ${N.RACE.x1}. && vPlace.z > ${N.RACE.z0}. && vPlace.z < ${N.RACE.z1}.)) { // puddles with a damp rim; the race track is dry
+            float deep = textureGrad(puddles, vPlace.xz / ${World.POOL.size}., stepX.xz / ${World.POOL.size}., stepY.xz / ${World.POOL.size}.).r + (grain - .5) * .1, level = smoothstep(.985, .996, upright);
+            wet = smoothstep(.48, .54, deep) * level; diffuseColor.rgb *= 1. - .55 * smoothstep(.2, .5, deep) * level;
+          }`}
           float side = 1. - smoothstep(.4, .8, abs(worldNormal.y)), storey = mod(vPlace.y + .01, ${H.toFixed(2)});
           shade = mix(mix(1., .6 + .4 * smoothstep(0., 1.1, vPlace.y), side), mix(1., .62 + .38 * smoothstep(0., .5, storey), side) * mix(1., .72 + .28 * smoothstep(0., .35, ${(H - 0.16).toFixed(2)} - storey), side), vRoom);
           ${land ? `if (vLayer == ${T.grass}) shade = 1.;` : ''}`)
@@ -200,11 +208,17 @@ function newView(THREE, World) {
             float det = dot(px, rx);
             normal = normalize(abs(det) * normal - sign(det) * (slope.x * rx + slope.y * ry));
           }
-          ${look.glsl.relief}`)
+          ${look.glsl.relief}
+          if (wet > 0.) { roughnessFactor = mix(roughnessFactor, .05, wet); normal = normalize(mix(normal, viewMatrix[1].xyz, wet)); }`)
         .replace('#include <emissivemap_fragment>', `if (vLayer == ${T.glow}) totalEmissiveRadiance += vTint * 1.6;`)
         .replace('#include <lights_fragment_maps>', land ? '#include <lights_fragment_maps>' : glass ? look.glsl.pane : look.glsl.shine)
+        .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>
+          if (wet > 0. && knob.y > 0.) radiance = mix(radiance, mirrored(normal, 0.), knob.y * wet);`)
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-          ${land || glass ? '' : look.glsl.coat}
+          ${land || glass ? '' : look.glsl.coat} ${glass ? '' : look.glsl.frost}
+          #ifdef USE_SHADOWMAP
+            if (vRoom < .5) shade *= .4 + .6 * openness(worldNormal); // darker where things meet
+          #endif
           reflectedLight.indirectDiffuse *= shade * mix(1., .42, vRoom);
           reflectedLight.indirectSpecular *= shade * mix(1., .45, vRoom);
           vec3 upward = inverseTransformDirection(normal, viewMatrix);
@@ -221,14 +235,15 @@ function newView(THREE, World) {
       const [colour, rest] = shader.fragmentShader.split('float roughnessFactor');
       shader.fragmentShader = `${colour}float roughnessFactor${rest.replaceAll('vLayer', 'lay')}`;
     };
-    material.customProgramCacheKey = () => glass ? 'glass' : indoor ? 'indoor' : land ? 'land' : 'world';
+    material.customProgramCacheKey = () => glass ? 'glass' : indoor ? 'indoor' : land ? 'land' : lines ? 'lines' : 'world';
     return material;
   }
   const solid = dress(new THREE.MeshStandardMaterial());
   const copied = dress(new THREE.MeshStandardMaterial()); // like solid, for crowds only: one material for both kinds of mesh makes three.js look up its program at every change between them
   const lamplit = dress(new THREE.MeshStandardMaterial(), { indoor: true }); // for moving things while they are in a room
-  const marking = dress(new THREE.MeshStandardMaterial({ polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 }));
+  const marking = dress(new THREE.MeshStandardMaterial({ polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 }), { lines: true });
   const ground = dress(new THREE.MeshStandardMaterial({ polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 8 }), { land: true });
+  const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const glass = dress(new THREE.MeshStandardMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, roughness: 0.05, envMapIntensity: 1.4 }), { glass: true });
 
   // ---- Shapes: unit-size corner points, normals and triangles ----
@@ -278,6 +293,7 @@ function newView(THREE, World) {
   function distant(name, material, build) {
     material.onBeforeCompile = shader => {
       build(shader);
+      shader.vertexShader = shader.vertexShader.replace('#include <batching_vertex>', '#ifdef USE_BATCHING\nmat4 batchingMatrix = mat4(1.);\n#endif'); // see together()
       shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         vec3 up = inverseTransformDirection(normal, viewMatrix), six = up * up;
         reflectedLight.indirectDiffuse += (material.diffuseColor + .02) * ${scene.environmentIntensity.toFixed(2)} * (six.x * (up.x > 0. ? ${SIX[0]} : ${SIX[1]}) + six.y * (up.y > 0. ? ${SIX[2]} : ${SIX[3]}) + six.z * (up.z > 0. ? ${SIX[4]} : ${SIX[5]})
@@ -294,6 +310,28 @@ function newView(THREE, World) {
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vTint * vGlow;');
   };
   const plain = distant('plain', new THREE.MeshLambertMaterial(), dyed);
+  // Everything in these lies where it was made, so there are no matrices to look up, and what is next to each other in the buffer is drawn as one part, with the little that may be between.
+  // Three.js would look at every matrix and draw every building by itself, a thousand of them in the mountains.
+  function together(batch) {
+    const GAP = 300, eye = new THREE.Frustum(), sight = new THREE.Matrix4(), ball = new THREE.Sphere();
+    Object.assign(batch, { sortObjects: false, frustumCulled: false }); // its own sphere is measured once, while still empty
+    batch._indirectTexture.needsUpdate = true; // the shadows draw with a plain material that still looks matrices up: all parts read the first one
+    batch.onBeforeRender = (renderer, scene, camera) => {
+      eye.setFromProjectionMatrix(sight.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const { _instanceInfo: slots, _geometryInfo: shapes, _multiDrawStarts: starts, _multiDrawCounts: counts } = batch, bytes = batch.geometry.index.array.BYTES_PER_ELEMENT; // three.js has no public way to do this: 0.170 keeps them here
+      let n = 0, first = 0, end = -1;
+      for (const { visible, geometryIndex } of slots) {
+        if (!visible) { end = -1; continue; }
+        const shape = shapes[geometryIndex], { start, count } = shape;
+        if (!shape.boundingSphere) batch.getBoundingSphereAt(geometryIndex, ball);
+        if (!count || !eye.intersectsSphere(shape.boundingSphere)) continue;
+        if (end >= 0 && start - end <= GAP) counts[n - 1] = start + count - first; else { starts[n] = start * bytes; counts[n++] = count; first = start; }
+        end = start + count;
+      }
+      batch._multiDrawCount = n;
+    };
+    return batch;
+  }
 
   // Rooms are darker and lit by lamps: a corner that lies inside one of these boxes counts as indoors
   const insides = [...World.insides ?? [], ...World.buildings.flatMap(b => { let y = 0; return b.tiers.map(t => ({ x: b.x, z: b.z, w: t.w - 0.03, l: t.l - 0.03, lo: y - 0.2, hi: (y += b.kind === 'factory' ? World.HALLWAY : t.floors * H) - 0.05 })); }),
@@ -401,7 +439,8 @@ function newView(THREE, World) {
   }
   // The same rows as world.js uses, but y is the centre: for things that move
   const crowd = (rows, count) => { // many of the same: the caller sets their matrices and colours
-    const mesh = new THREE.InstancedMesh(bake(rows.map(r => [...r, 0, 0, 0].slice(0, 12))), copied, count);
+    const sized = rows.map(r => [...r, 0, 0, 0].slice(0, 12)).sort((a, b) => seenAs(b) - seenAs(a)), mesh = new THREE.InstancedMesh(bake(sized), copied, count);
+    mesh.cuts = cutsOf(sized, seenAs, mesh.geometry.index.count);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false;
     scene.add(mesh); crowds.push(mesh);
     return mesh;
@@ -410,7 +449,16 @@ function newView(THREE, World) {
   function gather() { // the ball around each crowd as it stands now, so that a crowd out of sight is not drawn
     for (const m of crowds) {
       const { array: a, version } = m.instanceMatrix;
-      if (m.boundingSphere) m.layers.mask = camera.position.distanceTo(m.boundingSphere.center) - m.boundingSphere.radius < 330 * m.reach ? 1 : 0; // farther away one of them is about four dots high
+      if (m.boundingSphere) {
+        let away = camera.position.distanceTo(m.boundingSphere.center) - m.boundingSphere.radius;
+        if (m.count < 40) { // a few that stand far apart, like the cabins of the cable car: the nearest of them counts
+          const { x, y, z } = camera.position, a = m.instanceMatrix.array; let least = Infinity;
+          for (let i = 0; i < m.count * 16; i += 16) if (a[i + 5] || a[i]) least = Math.min(least, Math.hypot(a[i + 12] - x, a[i + 13] - y, a[i + 14] - z));
+          if (least < Infinity) away = Math.max(away, least - m.reach);
+        }
+        m.layers.mask = away < 330 * Math.sqrt(look.quality.detail) * m.reach ? 1 : 0; // farther away one of them is about four dots high, also in the coarser pictures
+        m.geometry.drawRange.count = cutAt(m.cuts, away / m.scaled, SPECK);
+      }
       if (m.seen === version && m.had === m.count) continue;
       m.seen = version; m.had = m.count;
       const low = [1e9, 1e9, 1e9], high = [-1e9, -1e9, -1e9]; let size = 0;
@@ -422,7 +470,7 @@ function newView(THREE, World) {
       }
       const own = m.geometry.boundingSphere ?? (m.geometry.computeBoundingSphere(), m.geometry.boundingSphere);
       m.boundingSphere ??= new THREE.Sphere(); m.frustumCulled = true;
-      m.reach = own.radius * Math.sqrt(size);
+      m.scaled = Math.sqrt(size) || 1; m.reach = own.radius * Math.sqrt(size);
       if (size) { m.boundingSphere.center.set(...low.map((v, k) => (v + high[k]) / 2)); m.boundingSphere.radius = Math.hypot(...low.map((v, k) => high[k] - v)) / 2 + (own.center.length() + own.radius) * Math.sqrt(size) + 2; } // 2 m for what moves after this
       else m.boundingSphere.makeEmpty();
     }
@@ -519,12 +567,12 @@ function newView(THREE, World) {
     }));
   }
   // ---- The forest from afar: every tree is three pictures of itself, taken here. Near the drone the real trees stand in their place ----
-  const BLEND = 105, eyeAt = { value: new THREE.Vector3() };
+  const BLEND = 105, eyeAt = { value: new THREE.Vector4() }; // where the camera is, and quality.detail
   const pictures = {}; // kind: [shape, material]
   function forestAfar() {
     const stage = new THREE.Scene(), lens = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 40), was = renderer.getClearColor(new THREE.Color()), wasAlpha = renderer.getClearAlpha(), wasClear = renderer.autoClear;
     for (const kind of ['oak', 'pine']) {
-      const tall = kind === 'oak' ? 7.4 : 8, wide = kind === 'oak' ? 3.7 : 2.6, photo = new THREE.WebGLRenderTarget(512, 256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 4 });
+      const tall = kind === 'oak' ? 7.4 : 8, wide = kind === 'oak' ? 3.7 : 2.6, photo = new THREE.WebGLRenderTarget(512, 256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
       const model = new THREE.Mesh(TREES[kind][1], new THREE.MeshBasicMaterial({ map: leafMap, alphaTest: 0.42, side: THREE.DoubleSide }));
       model.material.onBeforeCompile = s => { // leaves inside the tree are darker
         s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vAt;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt = position;');
@@ -545,7 +593,18 @@ function newView(THREE, World) {
       shape.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); shape.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); shape.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); shape.setIndex(idx);
       pictures[kind] = [shape, distant('treesAfar', new THREE.MeshLambertMaterial({ map: photo.texture, alphaTest: 0.3, side: THREE.DoubleSide }), s => {
         treeMaterial.onBeforeCompile(s); s.uniforms.eyeAt = eyeAt; s.fragmentShader = s.fragmentShader.replace('fract(vMapUv.x * 7.3 + vMapUv.y * 2.1)', 'fract(vMapUv.x * 31. + vMapUv.y * 9.)').replace('fract(vMapUv.y * 5.7)', 'fract(vMapUv.y * 23.)');
-        s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform vec3 eyeAt;').replace('#include <begin_vertex>', `#include <begin_vertex>\nif (distance(instanceMatrix[3].xyz, eyeAt) < ${BLEND.toFixed(1)}) transformed = vec3(0.);`);
+        // The camera sees one card that turns to it, from the side or from above: a third of the work of the three cards that throw the shadow
+        s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform vec4 eyeAt; varying float vTop;').replace('#include <beginnormal_vertex>', `
+          mat3 stand = mat3(instanceMatrix); float tall = length(stand[1]), wide = length(stand[0]) * ${wide.toFixed(1)};
+          vec3 way = eyeAt.xyz - instanceMatrix[3].xyz; way.y -= tall * ${(tall * 0.5).toFixed(2)}; float off = length(way); way /= off; vTop = smoothstep(.2, .85, way.y);
+          vec3 side = normalize(vec3(way.z, 0., -way.x) + vec3(1e-4, 0., 0.)), above = cross(way, side); vec2 spot = vec2(uv.x * 4. - 1., uv.y - .5);
+          spot.x *= mix(${kind === 'pine' ? '1. - .75 * uv.y' : '1.'}, 1., vTop); // a pine is narrow at the top: no empty corners to fill
+          float keep = mix(1., .2 + .5 * eyeAt.w, smoothstep(130., 300. + 700. * eyeAt.w, off)), grown = clamp((keep * 1.13 - fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 437.5)) * 8., 0., 1.); // from afar fewer trees make the same forest; they shrink away one by one
+          wide *= 1.35 - .35 * keep;
+          vec3 leafward = normalize(mix(vec3(way.x, 1.1, way.z), vec3(0., 1., 0.), vTop) + side * spot.x * .5), place = side * spot.x * wide + above * spot.y * mix(tall * ${tall.toFixed(1)}, wide * 2., vTop);
+          place.y += tall * mix(${(tall * 0.5).toFixed(2)}, ${(tall * 0.6).toFixed(2)}, vTop);
+          place *= grown; vMapUv.x = (spot.x + 1.) * .25; vec3 objectNormal = leafward * stand;`).replace('#include <begin_vertex>', `vec3 transformed = off < ${BLEND.toFixed(1)} ? vec3(0.) : place * stand / vec3(dot(stand[0], stand[0]), dot(stand[1], stand[1]), dot(stand[2], stand[2]));`);
+        s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vTop;').replace('#include <map_fragment>', 'diffuseColor *= mix(texture2D(map, vMapUv), texture2D(map, vMapUv + vec2(.5, 0.)), vTop);');
       })];
     }
     renderer.setClearColor(was, wasAlpha); renderer.autoClear = wasClear;
@@ -554,8 +613,10 @@ function newView(THREE, World) {
     const plots = new Map();
     for (const t of list) { const key = `${t[3]},${Math.floor(t[0] / 480)},${Math.floor(t[1] / 480)}`; if (!plots.has(key)) plots.set(key, []); plots.get(key).push(t); }
     for (const some of plots.values()) {
-      const kind = some[0][3], { at, dye, n } = plant(some)[kind], mesh = new THREE.InstancedMesh(...pictures[kind], n);
+      const kind = some[0][3], { at, dye, n } = plant(some)[kind], [{ attributes, index }, material] = pictures[kind];
+      const mesh = new THREE.InstancedMesh(Object.assign(new THREE.BufferGeometry(), { attributes, index }), material, n); // the same numbers on the card, but a geometry of its own: with a shared one everything is bound again for every plot
       mesh.instanceMatrix.array.set(at); mesh.instanceColor = new THREE.InstancedBufferAttribute(dye, 3);
+      mesh.onBeforeRender = (r, room, eye) => { mesh.geometry.drawRange.count = eye === camera ? 6 : Infinity; };
       mesh.matrixAutoUpdate = false; scene.add(mesh);
     }
   }
@@ -567,7 +628,7 @@ function newView(THREE, World) {
     camera.updateMatrixWorld();
     eye.setFromProjectionMatrix(sight.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     for (const w of WOOD) w.n = 0;
-    eyeAt.value.set(...p);
+    eyeAt.value.set(...p, look.quality.detail);
     for (const c of woods) {
       const d = near(c, p);
       if (d > BLEND || d > 90 && !eye.intersectsSphere(bulk.set(bulk.center.set(c.x, c.y + 4, c.z), c.r + 6))) continue;
@@ -628,7 +689,7 @@ function newView(THREE, World) {
       area += w * h;
     }
   }
-  const TUFTS = 15000, TILE = 46, blades = new THREE.InstancedBufferGeometry(), bladePos = [], bladeUv = [];
+  const TUFTS = 8200, TILE = 34, AHEAD = 10, blades = new THREE.InstancedBufferGeometry(), bladePos = [], bladeUv = [];
   for (let i = 0; i < 5; i++) {
     const a = i * 2.4, lean = 0.05 + i * 0.022, x = Math.cos(a) * 0.05, z = Math.sin(a) * 0.05, w = 0.011;
     bladePos.push(x - Math.sin(a) * w, 0, z + Math.cos(a) * w, x + Math.sin(a) * w, 0, z - Math.cos(a) * w, x + Math.cos(a) * lean, 0.2 + (i % 3) * 0.05, z + Math.sin(a) * lean);
@@ -664,7 +725,7 @@ function newView(THREE, World) {
   scene.add(grass);
 
   // ---- Ground, lake and hills ----
-  const land = new Map(), PLOT = 240, plots = [], coarse = new Map(); // plots: the ground in squares; coarse: a hilly one with a quarter of the triangles, for far away
+  const land = new Map(), PLOT = 240, plots = [], coarse = new Map(); // plots: the ground in squares; coarse: a hilly one with a quarter and with a sixteenth of the triangles, for far away
   const lay = geometry => { const mesh = still(geometry, ground, false); mesh.renderOrder = 1; geometry.computeBoundingBox(); plots.push(mesh); scene.add(mesh); }; // last of the solid things: it costs most per pixel, so what stands on it hides it first
   for (let x = -16; x < 16; x++) for (let z = -6; z < COAST / 60; z++) if (z >= 6 || x >= -8 && x < 8) {
     const key = `${Math.floor(x / 4)},${Math.floor((z * 60 - N.Z0) / PLOT)}`;
@@ -731,7 +792,7 @@ function newView(THREE, World) {
   }
   for (let x0 = N.X0; x0 < N.X1; x0 += PLOT) for (let z0 = N.Z0; z0 < N.Z1; z0 += PLOT) { // hills and mountains, always there
     if (z0 >= N.FLAT.z && Math.abs(x0 + 120) < N.FLAT.x) continue;
-    const fine = hilly(x0, z0, N.CELL); coarse.set(fine, hilly(x0, z0, N.CELL * 2)); lay(fine);
+    const fine = hilly(x0, z0, N.CELL); coarse.set(fine, [2, 4].map(k => hilly(x0, z0, N.CELL * k))); lay(fine);
   }
   function hilly(x0, z0, cell) {
     const m = PLOT / cell + 1, n = m * m, pos = new Float32Array(n * 3), nor = new Int8Array(n * 4), spot = new Float32Array(n * 2), dye = new Uint8Array(n * 4), info = new Uint8Array(n * 4), idx = [], g = new THREE.BufferGeometry();
@@ -763,16 +824,11 @@ function newView(THREE, World) {
   });
   // the photos end where the picture begins, pixel by pixel: no edge to see, and no work for what is far
   ground.onBeforeCompile = shader => { dressed(shader); shader.fragmentShader = shader.fragmentShader.replace('#include <clipping_planes_fragment>', `if (${FADE} > 0.) discard;`); };
-  const blocks = new Map(); // larger squares: few draw calls
-  for (const { geometry } of plots) {
-    const { x, z } = geometry.boundingBox.getCenter(new THREE.Vector3()), key = `${Math.round(x / 640)},${Math.round(z / 640)}`;
-    if (!blocks.has(key)) blocks.set(key, []);
-    blocks.get(key).push(geometry);
-  }
-  const wide = [...blocks.values()].map(some => [some, some.map(g => coarse.get(g) ?? g)].map(list => {
-    const mesh = Object.assign(still(joined(list), groundAfar, false), { receiveShadow: false, renderOrder: 2 });
-    mesh.geometry.computeBoundingBox(); scene.add(mesh); return mesh;
-  }));
+  const bare = g => new THREE.BufferGeometry().setAttribute('position', g.attributes.position).setAttribute('normal', g.attributes.normal).setIndex(g.index), versions = plots.map(({ geometry: g }) => [g, ...coarse.get(g) ?? []]), sum = pick => versions.flat().reduce((n, g) => n + pick(g).count, 0);
+  const wide = together(new THREE.BatchedMesh(versions.flat().length, sum(g => g.attributes.position), sum(g => g.index), groundAfar)); // all with one call, each square as fine as its distance asks for
+  Object.assign(wide, { renderOrder: 2, matrixAutoUpdate: false }); scene.add(wide);
+  const squares = versions.map(list => ({ box: list[0].boundingBox, slots: list.map(g => wide.addInstance(wide.addGeometry(bare(g)))), shown: -1 }));
+  coarse.clear();
   let square = 0, seen = -1; // the square that is taken next, and how many photos the picture has
   function survey() {
     const photos = shared.ready.value.filter(v => v === 1).length, across = above.width / PLOT, all = across * above.height / PLOT;
@@ -794,36 +850,56 @@ function newView(THREE, World) {
   spotInk.fillStyle = fadeOut; spotInk.fillRect(0, 0, 64, 64);
   const blobMaterial = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(spotCanvas), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -10 });
   const blobShape = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-  const blob = (sx, sz, y = 0.03) => { const m = new THREE.Mesh(blobShape, blobMaterial); m.scale.set(sx, 1, sz); m.position.y = y; return m; };
+  const blobs = new THREE.InstancedMesh(blobShape, blobMaterial, 512); let under = []; // all with one call
+  blobs.instanceMatrix.setUsage(THREE.DynamicDrawUsage); blobs.frustumCulled = blobs.matrixAutoUpdate = false; blobs.renderOrder = -2; blobs.count = 0; scene.add(blobs);
+  const blob = (sx, sz, y = 0.03) => { const m = new THREE.Object3D(); m.scale.set(sx, 1, sz); m.position.y = y; under.push(m); return m; };
+  function shade() {
+    let n = 0, lost = false;
+    for (const m of under) {
+      let o = m, seen = true;
+      while (o.parent) { seen &&= o.visible; o = o.parent; }
+      if (o !== scene) { lost ||= m.placed; continue; }
+      m.placed = true;
+      if (seen && n < 512) blobs.setMatrixAt(n++, m.matrixWorld);
+    }
+    if (lost) under = under.filter(m => { let o = m; while (o.parent) o = o.parent; return o === scene || !m.placed; }); // what was hit is gone for good
+    blobs.count = n; blobs.instanceMatrix.clearUpdateRanges(); blobs.instanceMatrix.addUpdateRange(0, n * 16); blobs.instanceMatrix.needsUpdate = n > 0;
+  }
 
   // ---- Loading: only what is near, first what is in front of the camera, a few milliseconds per frame ----
   const near = (c, p) => Math.hypot(c.x - p[0], c.y - p[1], c.z - p[2]) - c.r;
   // The bricks of a piece lie at the end of its geometry from large to small. From afar the ones smaller than about a pixel are left out: cuts holds how much is left at each step of size
-  const SPECK = 0.0035, STEP = 1.4, STEPS = Array.from({ length: 15 }, (_, k) => 0.05 * STEP ** k), sizeOf = row => Math.max(row[6], row[7], row[8]); // SPECK: m of size per m of distance; furniture seen through a window may be left out much sooner
-  function sorted(mesh, rows, speck) {
-    const g = mesh.geometry; let at = g.index.count, i = rows.length;
-    g.cuts = STEPS.map(size => { while (i && sizeOf(rows[i - 1]) < size) at -= SHAPE[rows[--i][0]].idx.length; return at; });
+  const SPECK = 0.0045, STEP = 1.4, STEPS = Array.from({ length: 15 }, (_, k) => 0.05 * STEP ** k), sizeOf = row => Math.max(row[6], row[7], row[8]),
+    seenAs = row => { const [, b, a] = row.slice(6, 9).map(Math.abs).sort((x, y) => x - y); return Math.sqrt(a * b) * (row[0] === 'legs' || row[0] === 'frame' ? 0.25 : 1); }; // a pole or a window frame is thin, however long it is. SPECK: m of size per m of distance; furniture seen through a window may be left out much sooner
+  // rows: from large to small. How much of them is left when everything smaller than each step is left out
+  const cutsOf = (rows, measure, at) => { let i = rows.length; return STEPS.map(size => { while (i && measure(rows[i - 1]) < size) at -= SHAPE[rows[--i][0]].idx.length; return at; }); };
+  const cutAt = (cuts, away, speck) => cuts[Math.min(STEPS.length - 1, Math.floor(Math.log(away * speck / look.quality.detail / STEPS[0]) / Math.log(STEP)))] ?? Infinity;
+  function sorted(mesh, rows, measure, speck) {
+    const g = mesh.geometry;
+    g.cuts = cutsOf(rows, measure, g.index.count);
     if (!g.boundingBox) g.computeBoundingBox();
-    mesh.onBeforeRender = () => { g.drawRange.count = g.cuts[Math.min(STEPS.length - 1, Math.floor(Math.log(g.boundingBox.distanceToPoint(camera.position) * speck / STEPS[0]) / Math.log(STEP)))] ?? Infinity; };
+    mesh.onBeforeRender = () => { g.drawRange.count = cutAt(g.cuts, g.boundingBox.distanceToPoint(camera.position), speck); };
   }
+  const fronts = new Set(); // the depth of what is close is drawn before everything else, so that nothing is spent on what walls hide: a third less work inside a house
   function* showing(c) { // in steps, so that a big piece can be spread over several frames; it appears when it is whole
     const { bricks, glass: panes, marks, trees, meshes = [] } = World.load(c), group = new THREE.Group();
     const rooms = insides.filter(r => Math.abs(r.x - c.x) < r.w + c.r && Math.abs(r.z - c.z) < r.l + c.r);
     yield;
     if (panes.length) group.add(still(yield* baking(panes), glass, false));
-    const rows = bricks.map(row => sizeOf(row) < (c.indoor ? 0.5 : 0.75) && (row[0] === 'ball' || row[0] === 'cyl') ? [row[0] === 'ball' ? 'bead' : 'peg', ...row.slice(1)] : row).sort((a, b) => sizeOf(b) - sizeOf(a)), parts = [rows.length ? [yield* baking(rows, rooms)] : [], marks.length ? [yield* baking(marks)] : []];
+    const measure = c.indoor ? sizeOf : seenAs, rows = bricks.map(row => sizeOf(row) < (c.indoor ? 0.5 : 0.75) && (row[0] === 'ball' || row[0] === 'cyl') ? [row[0] === 'ball' ? 'bead' : 'peg', ...row.slice(1)] : row).sort((a, b) => measure(b) - measure(a)), parts = [rows.length ? [yield* baking(rows, rooms)] : [], marks.length ? [yield* baking(marks)] : []];
     for (const m of meshes) { yield; if (m.flat) parts[1].push(carve(m)); else parts[0].unshift(carve(m)); }
-    for (const [i, some] of parts.entries()) if (some.length) { yield; const mesh = still(joined(some), i ? marking : solid, !i); if (!i) sorted(mesh, rows, c.indoor ? 0.03 : SPECK); group.add(mesh); }
+    for (const [i, some] of parts.entries()) if (some.length) { yield; const mesh = still(joined(some), i ? marking : solid, !i); if (i) mesh.renderOrder = -3; /* under the soft shadows */ if (!i) { sorted(mesh, rows, measure, c.indoor ? 0.03 : SPECK); c.front = still(mesh.geometry, depthOnly, false); c.front.renderOrder = -10; c.front.visible = false; fronts.add(c.front); group.add(c.front); } group.add(mesh); }
     if (!c.indoor && !c.paved) { yield; pave(bricks); c.paved = true; }
     if (trees.length) { c.forest = plant(trees); woods.add(c); }
-    group.matrixAutoUpdate = false;
-    c.shown = group; scene.add(group);
+    group.matrixAutoUpdate = false; group.stays = true;
+    c.shown = group; if (group.children.length) scene.add(group);
     if (Math.hypot(c.x - litAt[0], c.z - litAt[1]) < REACH + c.r) stale ||= performance.now();
   }
   function hide(c) {
+    fronts.delete(c.front);
     scene.remove(c.shown);
     c.shown.traverse(m => m.geometry?.dispose());
-    c.shown = c.forest = null; woods.delete(c); live[c.i] = 0;
+    c.shown = c.forest = c.front = null; woods.delete(c); live[c.i] = 0;
   }
   // Pieces that would leave nothing when they are hidden get a simple version here: what is large enough as boxes, what lies flat in the picture of the ground, the trees in the pictures of the forest
   let orchard = []; // until everything is loaded
@@ -844,20 +920,21 @@ function newView(THREE, World) {
   const covered = new Set(World.chunks.flatMap(c => c.of ?? [])), later = World.chunks.filter(c => covered.has(c) && !c.indoor && c.near >= 170); // later: takes long to make, so not during the flight
   const chunks = [...World.chunks, ...World.chunks.filter(c => c.near < Infinity && !c.indoor && !c.far && !c.wild && !covered.has(c)).map(c => ({ x: c.x, y: c.y, z: c.z, r: c.r, near: Infinity, far: true, of: [c], make: () => plainly(c) }))];
   // Simple versions of everything, for when the real ones are not loaded: one mesh, drawn with one call
-  const skyline = new THREE.BatchedMesh(chunks.length, 1 << 19, 1 << 20, plain);
-  skyline.sortObjects = false; skyline.frustumCulled = false; // its sphere is measured once, while still empty; three.js culls every building by itself
+  const skyline = together(new THREE.BatchedMesh(chunks.length, 1 << 19, 1 << 20, plain));
   scene.add(skyline);
   let corners = 1 << 19, sides = 1 << 20, usedCorners = 0, usedSides = 0;
   function* outlining(c) {
     const { bricks, meshes = [] } = World.load(c), parts = [];
     yield;
     for (const m of meshes) { parts.push(carve(m)); yield; }
-    if (bricks.length) parts.push(yield* baking(bricks));
-    c.slots = parts.map(g => {
+    const rows = [...bricks].sort((a, b) => seenAs(b) - seenAs(a));
+    if (rows.length) parts.push(yield* baking(rows));
+    c.slots = parts.map((g, k) => {
       const v = g.attributes.position.count, i = g.index.count;
       if (usedCorners + v > corners || usedSides + i > sides) skyline.setGeometrySize(corners = Math.max(corners * 2, usedCorners + v), sides = Math.max(sides * 2, usedSides + i));
       usedCorners += v; usedSides += i;
-      const slot = skyline.addInstance(skyline.addGeometry(g));
+      const id = skyline.addGeometry(g), slot = skyline.addInstance(id);
+      if (k === meshes.length) { skyline.getBoundingSphereAt(id, bulk); c.range = skyline._geometryInfo[id]; c.cuts = cutsOf(rows, seenAs, i); } // three.js has no public way to draw a part of it, 0.170 keeps the count here
       g.dispose();
       return slot;
     });
@@ -865,23 +942,27 @@ function newView(THREE, World) {
   }
   const doubles = chunks.filter(c => c.of), live = new Uint8Array(chunks.length), spots = new Float32Array(chunks.length * 5); // all in one row: thousands are looked at in every frame
   const phone = matchMedia('(pointer: coarse)').matches; // its processor is slower: from less far away it shows the simple versions
-  chunks.forEach((c, i) => { c.i = i; spots.set([c.x, c.y, c.z, c.r, phone && c.near < Infinity ? Math.min(c.near, Math.max(60, c.near * 0.4)) : c.near], i * 5); });
-  let work = null; // the piece that is being made now, for as many frames as it takes
+  chunks.forEach((c, i) => { c.i = i; spots.set([c.x, c.y, c.z, c.r, c.near], i * 5); });
+  const landmark = new Uint8Array(chunks.length); for (const c of doubles) for (const n of c.of) if (n.near >= 130) landmark[n.i] = 1; // towers and cliffs: their simple version is easily seen, so they keep the real one for longer
+  let work = null, missing = [], turn = 0; // the piece that is being made now, for as many frames as it takes; what is near and not there yet; every fourth frame all pieces are looked at, in the others the drone has hardly moved
   // Returns how many pieces near the drone are still missing
   function stream(p, ahead, budget) {
     if (orchard) budget = 120; // still loading: the picture is hidden, and every frame costs more than its pieces
-    const start = performance.now(), missing = [];
+    const start = performance.now(), share = phone ? 0.4 : Math.max(0.4, look.quality.detail);
     let changed = false;
-    for (let i = 0, k = 0; i < live.length; i++, k += 5) {
-      const x = spots[k] - p[0], y = spots[k + 1] - p[1], z = spots[k + 2] - p[2], reach = spots[k + 4], d = Math.sqrt(x * x + y * y + z * z) - spots[k + 3];
+    const whole = orchard || !(turn++ % 4);
+    if (whole) missing = [];
+    for (let i = 0, k = 0; whole && i < live.length; i++, k += 5) {
+      const x = spots[k] - p[0], y = spots[k + 1] - p[1], z = spots[k + 2] - p[2], most = spots[k + 4], reach = most < Infinity ? Math.min(most, Math.max(60, most * (landmark[i] ? Math.sqrt(share) : share))) : most, d = Math.sqrt(x * x + y * y + z * z) - spots[k + 3];
       if (live[i]) {
         if (d > reach * 1.3) { hide(chunks[i]); changed = true; }
+        else if (chunks[i].cuts) chunks[i].range.count = Math.min(chunks[i].cuts[0], cutAt(chunks[i].cuts, d, SPECK));
       } else if (d < reach) {
         const facing = (x * ahead[0] + z * ahead[2]) / (Math.hypot(x, z) || 1);
         missing.push([Math.max(0, d) * (facing > 0.5 || d < 5 ? 1 : 2.5), chunks[i], d]);
       }
     }
-    missing.sort((a, b) => a[0] - b[0]);
+    if (whole) missing.sort((a, b) => a[0] - b[0]);
     let done = 0;
     while ((work || done < missing.length) && performance.now() - start < budget) {
       if (!work) { const c = missing[done++][1]; if (live[c.i]) continue; work = { c, steps: (c.far ? outlining : showing)(c) }; }
@@ -912,27 +993,35 @@ function newView(THREE, World) {
 
   // ---- One frame ----
   const fx = globalThis.Effects?.create?.({ THREE, World, renderer, scene, camera, SUN, water: waterMaterial, look }); // effects.js: sunbeams, smoke and so on, and a simpler picture when the computer is too slow
+  scene.matrixWorldAutoUpdate = false; // done here, only for what is shown and can move
   function draw(p, dt, clearance) {
     const now = performance.now();
+    for (const o of scene.children) if (o.visible && !o.stays) o.updateMatrixWorld();
+    shade();
     shared.time.value = now / 1000 % 1000;
     shared.ready.value.forEach((v, i, all) => { if (v > 0 && v < 1) all[i] = Math.min(1, v + dt * 2); });
     upload();
     regrow();
     gather();
     storeysInSight(p);
-    middle.set(p[0], p[2]);
-    grass.visible = p[1] < 24; blades.instanceCount = TUFTS * Math.min(1, 1.1 - p[1] / 24) | 0; // thinner with height
+    const { detail } = look.quality, eye = camera.matrixWorld.elements;
+    middle.set(p[0] - eye[8] * AHEAD, p[2] - eye[10] * AHEAD); // none is spent on what lies behind
+    grass.visible = p[1] < 24; blades.instanceCount = TUFTS * detail * Math.min(1, 1.1 - p[1] / 24) | 0; // thinner with height
     grow(p);
     litAt = [p[0], p[2]]; look.tick(p, dt, stale && now - stale > 400 && !(stale = 0));
     // far things flicker when the nearest distance is tiny, so it is tiny only next to something
     const closest = Math.min(0.3, Math.max(0.03, clearance * 0.5));
     if (Math.abs(camera.near / closest - 1) > 0.1) { camera.near = closest; camera.updateProjectionMatrix(); }
     if (!orchard) survey();
+    for (const m of fronts) m.visible = m.geometry.boundingBox.distanceToPoint(camera.position) < 40 * Math.sqrt(detail); // it costs the processor, which has the least to spare where detail is low
     for (const m of plots) m.visible = m.geometry.boundingBox.distanceToPoint(camera.position) < 130;
-    for (const [near, far] of wide) far.visible = !(near.visible = near.geometry.boundingBox.distanceToPoint(camera.position) < 300);
+    for (const s of squares) {
+      const d = s.box.distanceToPoint(camera.position), k = Math.min(s.slots.length - 1, d < 200 ? 0 : d < 200 + 400 * detail ? 1 : 2);
+      if (k !== s.shown) { s.slots.forEach((slot, i) => wide.setVisibleAt(slot, i === k)); s.shown = k; }
+    }
     scene.fog.near = 140 + Math.min(200, p[1]) * 3; scene.fog.far = 1750 + Math.min(200, p[1]) * 6; // the higher, the further one sees
     if (fx) fx.draw(p, dt); else renderer.render(scene, camera);
   }
 
-  return { quality: look.quality, look, fx, water: waterMaterial, THREE, renderer, scene, camera, model, crowd, light, blob, stream, draw, GLOSS, MIRROR, chunksShown: () => World.chunks.filter(c => c.shown).length };
+  return { quality: look.quality, look, fx, water: waterMaterial, THREE, renderer, scene, camera, model, crowd, light, blob, stream, draw, photosLeft: () => left, GLOSS, MIRROR, chunksShown: () => World.chunks.filter(c => c.shown).length };
 }

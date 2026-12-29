@@ -26,6 +26,7 @@
     return 0.03 + (out > 0 ? -3 * Math.sin(Math.min(1, out / 16) * Math.PI / 2) : 0) + dunes * (0.17 + 0.17 * noise(x / 9, 0.5, z / 6)) + 0.05 * noise(x / 5, 7.5, z / 5) * ease(402, 406, z);
   }
   const before = World.floor;
+  World.sandy = (x, z) => x > WEST && x < EAST && z > BACK && z < COAST + 6;
   World.floor = (x, z) => x > WEST && x < EAST && z > BACK && z < 475 ? Math.max(z <= COAST ? 0 : -3, sand(x, z)) : before(x, z);
 
   // ---- Rock ----

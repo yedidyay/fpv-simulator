@@ -6,7 +6,7 @@ for (const f of ['./harbour.js', './beach.js', ...(process.env.AREAS?.split(',')
 const People = require('./people.js');
 
 // A view that draws nothing but keeps what would be drawn
-const drawn = [], attribute = n => ({ array: new Float32Array(n) });
+const drawn = [], attribute = n => ({ setUsage() {}, array: new Float32Array(n) });
 const view = {
   THREE: { Color: class {}, Object3D: class { position = { set(...at) { this.at = at; } }; } }, camera: { matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 50, 3, 60, 1] } },
   crowd(rows, room) { const mesh = { rows, room, count: 0, instanceMatrix: attribute(16 * room), instanceColor: attribute(3 * room), setColorAt() {} }; drawn.push(mesh); return mesh; },
@@ -120,11 +120,12 @@ assert.equal(wrong.size, 0, 'with the drone: ' + [...wrong].map(([k, l]) => `${k
 
 // ---- Marked ones: caught, gone, back ----
 const mark = targets.find(t => t.person.group === 'town'), eye = view.camera.matrixWorld.elements, ring = drawn.find(m => m.name === 'ring');
-const lookAt = () => { [eye[12], eye[13], eye[14]] = [mark.position[0], mark.position[1] + 1, mark.position[2] + 6]; crowd.step(0.01, high, 20); // is there a ring over it? The others come and go
+const lookAt = marks => { [eye[12], eye[13], eye[14]] = [mark.position[0], mark.position[1] + 1, mark.position[2] + 6]; crowd.step(0.01, high, 20, marks); // is there a ring over it? The others come and go
   return Array.from({ length: ring.count }, (_, i) => ring.instanceMatrix.array.subarray(16 * i)).some(m => Math.hypot(m[12] - mark.position[0], m[14] - mark.position[2]) < 0.9); };
 assert(lookAt() && mark.kind === 'person' && Math.abs(mark.position[1] - mark.person.at[1] - 1) < 0.5, 'a marked one in view has a ring');
 mark.caught(); assert(!lookAt(), 'caught: not drawn');
 crowd.reset(); assert(lookAt(), 'back again');
+assert(!lookAt(false) && ring.count === 0 && drawn.some(m => m.count) && lookAt(), 'only there while they are looked for, the others stay');
 assert(drawn.every(m => m.count <= m.room), 'room for everybody');
 assert(drawn.every(m => m.instanceMatrix.array.every(Number.isFinite)), 'every matrix is a number');
 

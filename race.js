@@ -883,8 +883,13 @@
     if (race.time > race.nextPit && !race.cars.some(c => c.pit)) { const list = race.cars.filter(c => !c.duck), c = list[race.turn % list.length], x = pitX(c); if (!(x > 60 && x < 420)) { c.pit = 1; race.turn += 3; race.nextPit = race.time + 25; } } // the one with a turn drives in at the end of this lap
     for (const c of race.cars) drive(race, c, dt, drone);
   }
-  // New red cars, each where the track is free
-  const redCars = race => { race.cars = race.cars.filter(c => !c.duck); return range(3).map(i => { const c = newDuckCar(i); for (let k = 0; k < 60 && race.cars.some(o => abs(apart(c, o)) < 14 && abs(o.u - c.u) < 2.6); k++) c.s += 5; race.cars.push(c); return c; }); };
+  // Red cars, each where the track is free
+  const enter = (race, c) => { for (let k = 0; k < 60 && race.cars.some(o => abs(apart(c, o)) < 14 && abs(o.u - c.u) < 2.6); k++) c.s += 5; race.cars.push(c); return c; };
+  const redCars = race => { race.cars = race.cars.filter(c => !c.duck); return range(3).map(i => enter(race, newDuckCar(i))); };
+  function chase(race, reds, on) { // they are in the race only while somebody looks for them; true: some came in now
+    const out = c => !c.duck || on && !c.target?.gone, late = reds.filter(c => out(c) && !race.cars.includes(c));
+    race.cars = race.cars.filter(out); for (const c of late) enter(race, c); return late.length > 0;
+  }
 
   // ---- In the page: the words on the signs, the big screens, the cars ----
   function painted({ THREE, scene, renderer }) { // every different word once in one picture, all signs in one mesh
@@ -939,7 +944,7 @@
     // All wheels of all cars, 1 m wide here
     const wheels = crowd([['cyl', T.fabric, 0x1b1c1e, 0, 0, 0, TYRE * 2, 1, TYRE * 2, 0, 0, PI / 2], ['cyl', T.metal, STEEL, 0, 0, 0, 0.42, 1.02, 0.42, 0, 0, PI / 2], ...range(3).map(k => ['box', T.metal, DARK, 0, 0, 0, 1.04, 0.38, 0.07, k * PI / 3]), ['box', T.paint, YELLOW, 0, 0.27, 0, 1.01, 0.03, 0.2], ['box', T.paint, YELLOW, 0, -0.27, 0, 1.01, 0.03, 0.2]], 13 * 4);
     const hub = new THREE.Object3D(), whole = new THREE.Matrix4(), none = new THREE.Matrix4().makeScale(0, 0, 0); hub.rotation.order = 'YXZ'; hub.matrixAutoUpdate = false;
-    let clock = 0, first = true;
+    let clock = 0, first = true, ducks = [];
     function place(dt, p) {
       race.cars.forEach((c, n) => {
         const q = at(c.s), x = q.x + cos(q.h) * c.u, z = q.z - sin(q.h) * c.u, d = hypot(x - p[0], z - p[2]), { mesh } = c; mesh.visible = d < 800; mesh.children[0].visible = d < 160;
@@ -954,22 +959,22 @@
     }
     return {
       boxes, cars, race,
-      step(dt, p) {
+      step(dt, p, hunted) {
+        if (chase(race, ducks, hunted)) place(0, p); // the arrow needs their place, however far they are
         const d = hypot(p[0] - 315, p[2] + 482); words.visible = first || d < 700; words.frustumCulled = show.group.children[0].frustumCulled = !first; show.group.visible = first || d < 420; wheels.visible = first || d < 480;
         if (d > 950 && !first) { for (const c of race.cars) c.mesh.visible = false; return; }
-        if (race.cars.some(c => c.duck && c.target.gone)) race.cars = race.cars.filter(c => !c.duck || !c.target.gone); // the page has taken it away
         for (let left = min(dt, 0.1); left > 1e-6; left -= 1 / 30) stepRace(race, min(left, 1 / 30), p);
         place(dt, p); if (show.group.visible && (clock -= dt) < 0) { clock = 0.5; show.draw(race); } first = false;
       },
       targets() {
         for (const mesh of reds) scene.remove(mesh);
-        return redCars(race).map((c, i) => { c.mesh = reds[i]; scene.add(c.mesh); return c.target = { kind: 'car', mesh: c.mesh, reach: 1.3, color: '#e01b22', gone: false, car: c }; });
+        return (ducks = redCars(race)).map((c, i) => { c.mesh = reds[i]; scene.add(c.mesh); return c.target = { kind: 'car', mesh: c.mesh, reach: 1.3, color: '#e01b22', gone: false, car: c }; });
       }
     };
   };
 
   for (const c of cells.values()) { const near = chunk(c.x, 3, c.z, 28, c.near, () => made(c.list), c.indoor); if (c.afar) distant(c.x, 8, c.z, 34, [near], () => made(c.afar)); }
-  World.race = { line, H, K, N, STEP, LONG, at, spot, where, RACING, off, apron, laneU, PIT, signs, newRace, stepRace, redCars, racePace };
+  World.race = { line, H, K, N, STEP, LONG, at, spot, where, RACING, off, apron, laneU, PIT, signs, newRace, stepRace, redCars, chase, racePace };
   World.areas.push({ name: 'race', ...spots, walkers: 8, live });
   if (typeof module !== 'undefined') module.exports = World;
 })(typeof module !== 'undefined' ? require('./world.js') : World);

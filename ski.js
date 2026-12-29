@@ -689,7 +689,8 @@
       sled: [...both(e => [['box', T.wood, 0x8a6a48, e * 0.2, 0.045, 0, 0.035, 0.05, 1.1], ['box', T.wood, 0x8a6a48, e * 0.2, 0.16, 0.3, 0.035, 0.2, 0.05], ['box', T.wood, 0x8a6a48, e * 0.2, 0.16, -0.3, 0.035, 0.2, 0.05], rod(T.fabric, 0x23272b, [e * 0.18, 0.12, 0.55], [0, 0.78, 1.75], 0.02, 'cyl')]), ['box', T.wood, PALE, 0, 0.275, 0, 0.44, 0.03, 1]],
     };
     const foot = Object.fromEntries(Object.entries(FOOT).map(([k, rows]) => [k, heap(rows, k === 'leg' || k === 'arm' ? 2 * FEET : FEET, k === 'trunk' || k === 'leg' || k === 'arm')]));
-    const parts = Object.fromEntries(Object.entries(ROWS).map(([k, rows]) => [k, heap(rows, k === 'skates' ? SKATERS : N0, 'jacket head pants pantsSit'.split(' ').includes(k))]));
+    const plain = rows => rows.map(([shape, ...rest]) => [{ soft: 'box', ball: 'lump', cyl: 'post' }[shape] ?? shape, ...rest]); // a sixth of the triangles
+    const [close, afar] = [rows => rows, plain].map(as => Object.fromEntries(Object.entries(ROWS).map(([k, rows]) => [k, heap(as(rows), k === 'skates' ? SKATERS : N0, 'jacket head pants pantsSit'.split(' ').includes(k))])));
     const chairs = heap(CHAIR_ROWS, chair.count), bars = heap(BAR_ROWS, chair.count), cords = heap([['cyl', T.fabric, 0x23272b, 0, -0.5, 0, 0.025, 1, 0.025]], drag.count), tees = heap([['cyl', T.wood, 0x8a6a48, 0, 0, 0, 0.05, 1.1, 0.05, 0, 0, PI / 2], ['cyl', T.metal, STEEL, 0, 0.18, 0, 0.035, 0.36, 0.035]], drag.count), wheels = heap(WHEEL, 4), groomer = view.model(GROOMER);
     groomer.castShadow = groomer.receiveShadow = true; groomer.rotation.order = 'YXZ'; scene.add(groomer);
     const m = new THREE.Matrix4(), e = new THREE.Euler(0, 0, 0, 'YXZ'), q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), v = new THREE.Vector3(), shift = new THREE.Vector3(), size = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), hue = new THREE.Color();
@@ -698,6 +699,8 @@
     // One person: feet at (x, y, z). turn = around their own axis, flip = head over heels, sits = on a chair (y is the seat)
     const who = {};
     function person(p, x, y, z, yaw, { rx = 0, rz = 0, turn = 0, flip = 0, sits = false } = who) {
+      const eye = view.camera.matrixWorld.elements, ex = x - eye[12], ey = y - eye[13], ez = z - eye[14], away = hypot(ex, ey, ez), parts = away < 40 ? close : afar;
+      if (-ex * eye[8] - ey * eye[9] - ez * eye[10] < away * 0.25 - 5) return; // not in the picture
       q.setFromEuler(e.set(rx, yaw, rz)); if (p.board && !sits) turn += PI / 2; if (turn) q.multiply(q2.setFromAxisAngle(UP, turn)); v.set(x, y, z);
       if (flip) { shift.set(0, 0.9, 0).applyQuaternion(q); v.add(shift); q.multiply(q2.setFromAxisAngle(p.board ? shift.set(0, 0, 1) : shift.set(1, 0, 0), flip)); shift.set(0, -0.9, 0).applyQuaternion(q); v.add(shift); }
       size.setScalar(p.size ?? 1); if (p.duck) size.y *= 1 - 0.3 * p.duck; m.compose(v, q, size); // small behind the bar or over the skis when the drone comes

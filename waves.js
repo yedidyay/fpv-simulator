@@ -211,7 +211,9 @@ const Waves = (() => {
     const NOISE = `float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
       float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }`;
     const g = new THREE.InstancedBufferGeometry(), at = [], idx = [];
-    for (let i = 0; i <= COLS; i++) for (let j = 0; j < POINTS; j++) { at.push(i / COLS, j, 0); if (i < COLS && j < POINTS - 1) { const v = i * POINTS + j; idx.push(v, v + POINTS, v + 1, v + 1, v + POINTS, v + POINTS + 1); } }
+    for (let i = 0; i <= COLS; i++) for (let j = 0; j < POINTS; j++) at.push(i / COLS, j, 0);
+    const net = (across, along) => { for (let i = 0; i < COLS; i += across) for (let j = 0; j < POINTS - 1; j += along) { const v = i * POINTS + j, up = Math.min(along, POINTS - 1 - j), w = v + across * POINTS; idx.push(v, w, v + up, v + up, w, w + up); } return idx.length; };
+    const fine = net(1, 1), wide = net(3, 2) - fine; // the same points twice: all of them, and a sixth of them for waves far away
     g.setAttribute('position', new THREE.Float32BufferAttribute(at, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(at.map((_, i) => +(i % 3 === 1)), 3)); g.setIndex(idx);
     g.instanceCount = N;
     const material = new THREE.MeshStandardMaterial({ color: '#1c4a55', roughness: .06, metalness: .1, envMapIntensity: 1.3, transparent: true, side: THREE.DoubleSide, forceSinglePass: true, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -16 });
@@ -256,6 +258,7 @@ const Waves = (() => {
     };
     const mesh = new THREE.Mesh(g, material);
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(-340, 0, 550), 330); mesh.receiveShadow = true; mesh.renderOrder = 1; // 190,000 triangles: not when one looks the other way
+    mesh.onBeforeRender = () => { const { x, y, z } = camera.position, close = A.some((a, i) => Math.hypot(Math.max(a.y - x, 0, x - a.y - a.z), y, z - B[i].x) < 70); g.setDrawRange(close ? 0 : fine, close ? fine : wide); };
     scene.add(mesh);
 
     // Spray of the big waves: blown back off the crest, and thrown up where the lip lands

@@ -17,14 +17,26 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
   renderer.setRenderTarget(target); renderer.clear(); renderer.setRenderTarget(null); target.scissorTest = true;
   // One matrix brings it all to every material that three.js lights: a column per square with its middle (right, up, sunward) and tile, the last one: how many squares are on, middle of the small one
   const where = new THREE.Matrix4().set(0, 0, 0, 3, 0, 0, 0, 0, -1e6, -1e6, -1e6, 0, 0, 1, 2, 0), e = where.elements;
-  const at = SQUARES.map(() => new THREE.Vector3(1e9, 0, 0)), late = [true, true, true];
-  let spare = 3, job = null;
+  // One more small square, seen from straight above: what stands or hangs over a place keeps the light of the sky from it (corners, eaves, under trees)
+  const SKY = { reach: 40, step: 12, sunward: 200, away: 60, axes: [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 1, 0)] }, ROOF = 256, roofAt = { value: new THREE.Vector4() }; // its middle; w: how strong, below 0 in the second of its two tiles
+  const at = [...SQUARES, SKY].map(() => new THREE.Vector3(1e9, 0, 0)), late = [true, true, true, true];
+  let spare = 3, roof = 1, job = null;
 
   const C = THREE.ShaderChunk, pick = key => `vec3(${SQUARES.map(s => glsl(key(s)))})`;
   C.shadowmap_pars_vertex = '#ifdef USE_SHADOWMAP\nvarying vec3 vSun;\n#endif';
   C.shadowmap_vertex = '#ifdef USE_SHADOWMAP\nvSun = worldPosition.xyz;\n#endif';
   C.shadowmap_pars_fragment = `#ifdef USE_SHADOWMAP
-    uniform sampler2DShadow directionalShadowMap[1]; uniform highp mat4 directionalShadowMatrix[1]; varying vec3 vSun;
+    uniform sampler2DShadow directionalShadowMap[1]; uniform highp mat4 directionalShadowMatrix[1]; varying vec3 vSun; uniform vec4 roofAt;
+    float openness(vec3 n) { // 1: free sky, 0: something above on all four sides
+      vec3 p = vSun + n * .3 - roofAt.xyz; float edge = max(abs(p.x), abs(p.z)) / ${glsl(SKY.reach)};
+      if (roofAt.w == 0. || edge > .97) return 1.;
+      const vec2 unit = vec2(${glsl(ROOF / 2 / TILE)}, ${glsl(ROOF / HIGH)});
+      vec3 q = vec3((vec2(p.x, -p.z) * ${glsl(0.5 / SKY.reach)} + vec2(roofAt.w < 0. ? 1.5 : .5, .5)) * unit + vec2(${glsl(SMALL / 2 / TILE)}, ${glsl(2 * TILE / HIGH)}), clamp((${glsl(SKY.sunward - 0.35)} - p.y) * ${glsl(1 / (SKY.sunward + SKY.away))}, 0., 1.));
+      const vec2 e = ${glsl(0.5 / SKY.reach)} * unit;
+      float free = (textureLod(directionalShadowMap[0], q + vec3(vec2(-.8, -.3) * e, 0.), 0.) + textureLod(directionalShadowMap[0], q + vec3(vec2(.3, -.8) * e, 0.), 0.)
+        + textureLod(directionalShadowMap[0], q + vec3(vec2(.8, .3) * e, 0.), 0.) + textureLod(directionalShadowMap[0], q + vec3(vec2(-.3, .8) * e, 0.), 0.)) * .25;
+      return mix(1., free, abs(roofAt.w) * smoothstep(.97, .8, edge));
+    }
     float sunlight(vec3 n) {
       mat4 m = directionalShadowMatrix[0]; mat3 turn = mat3(${vec(right)}, ${vec(up)}, ${vec(SUN)});
       vec3 l = vSun * turn, off = (vec4(n, 0.) * viewMatrix).xyz * turn; const vec2 unit = vec2(.5, ${glsl(TILE / HIGH)});
@@ -51,15 +63,15 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
   // What is drawn: only depth, with holes where a leaf picture has none
   const thick = new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2 }), leafy = new Map();
   const leaves = map => leafy.get(map) ?? leafy.set(map, new THREE.MeshBasicMaterial({ colorWrite: false, map, alphaTest: 0.4, side: THREE.DoubleSide })).get(map);
-  const stage = new THREE.Scene(), lens = new THREE.OrthographicCamera(), ball = new THREE.Sphere();
+  const SUNNY = [right, up, SUN], stage = new THREE.Scene(), lens = new THREE.OrthographicCamera(), ball = new THREE.Sphere();
   stage.matrixWorldAutoUpdate = false; lens.matrixAutoUpdate = false;
   const alive = o => { while (o.parent) o = o.parent; return o === scene; };
   const moves = o => o.isInstancedMesh ? o.castShadow && !o.material.map : o.matrixAutoUpdate && o.material.type === 'MeshStandardMaterial' && !o.material.transparent;
   const middle = (p, reach) => { const ground = Math.max(0, World.floor(p[0], p[2])); return new THREE.Vector3(p[0], ground + Math.min(Math.max(0, p[1] - ground), reach / 2), p[2]); };
-  const inside = (o, x, y, reach) => { ball.copy(o.geometry.boundingSphere ?? (o.geometry.computeBoundingSphere(), o.geometry.boundingSphere)).applyMatrix4(o.matrixWorld); return Math.abs(ball.center.dot(right) - x) < reach + ball.radius && Math.abs(ball.center.dot(up) - y) < reach + ball.radius; };
-  function point({ reach, sunward, away }, x, y, z, left, low, size) { // the shadow camera, and the part of the picture it draws
+  const inside = (o, x, y, reach, [right, up] = SUNNY) => { ball.copy(o.geometry.boundingSphere ?? (o.geometry.computeBoundingSphere(), o.geometry.boundingSphere)).applyMatrix4(o.matrixWorld); return Math.abs(ball.center.dot(right) - x) < reach + ball.radius && Math.abs(ball.center.dot(up) - y) < reach + ball.radius; };
+  function point({ reach, sunward, away, axes: [right, up, back] = SUNNY }, x, y, z, left, low, size) { // the shadow camera, and the part of the picture it draws
     lens.left = lens.bottom = -reach; lens.right = lens.top = reach; lens.near = -sunward; lens.far = away; lens.updateProjectionMatrix();
-    lens.matrix.makeBasis(right, up, SUN).setPosition(right.clone().multiplyScalar(x).addScaledVector(up, y).addScaledVector(SUN, z)); lens.matrixWorldNeedsUpdate = true;
+    lens.matrix.makeBasis(right, up, back).setPosition(right.clone().multiplyScalar(x).addScaledVector(up, y).addScaledVector(back, z)); lens.matrixWorldNeedsUpdate = true;
     for (const box of [target.viewport, target.scissor]) box.set(left, low, size, size);
   }
   function paint(work) { // draws into the depth picture. The picture of the frame comes after it, so the screen is set whatever happens here: a target that stays would swallow every later frame
@@ -69,12 +81,12 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
     finally { stage.children = []; renderer.setRenderTarget(null); renderer.autoClear = wasClear; }
   }
   function begins(k, p) {
-    const s = SQUARES[k], centre = middle(p, s.reach), grid = s.reach * 2 / TILE;
-    const x = Math.round(centre.dot(right) / grid) * grid, y = Math.round(centre.dot(up) / grid) * grid, z = centre.dot(SUN); // whole texels, or the edges would crawl
+    const s = SQUARES[k] ?? SKY, axes = s.axes ?? SUNNY, centre = middle(p, s.reach), grid = s.reach * 2 / (k > 2 ? ROOF : TILE);
+    const x = Math.round(centre.dot(axes[0]) / grid) * grid, y = Math.round(centre.dot(axes[1]) / grid) * grid, z = centre.dot(axes[2]); // whole texels, or the edges would crawl
     at[k].set(...p); late[k] = false;
-    const list = [], far = mesh => k && (mesh.material.map?.isRenderTargetTexture && k > 1 || mesh.material.type === 'MeshStandardMaterial' && !mesh.material.transparent && !mesh.material.polygonOffset && !mesh.isInstancedMesh); // outlines of buildings and pictures of trees stand for the real ones
+    const list = [], far = mesh => k % 3 && (mesh.material.map?.isRenderTargetTexture && k > 1 || mesh.material.type === 'MeshStandardMaterial' && !mesh.material.transparent && !mesh.material.polygonOffset && !mesh.isInstancedMesh); // outlines of buildings and pictures of trees stand for the real ones
     scene.traverseVisible(o => {
-      if (!o.isMesh || moves(o) || !o.castShadow && !far(o) || !o.isInstancedMesh && !o.isBatchedMesh && !inside(o, x, y, s.reach)) return;
+      if (!o.isMesh || moves(o) || !o.castShadow && !far(o) || !o.isInstancedMesh && !o.isBatchedMesh && !inside(o, x, y, s.reach, axes)) return;
       list.push([o, o.material.map ? leaves(o.material.map) : thick, (o.isBatchedMesh ? 1e5 : (o.geometry.index ?? o.geometry.attributes.position).count / 3) * (o.isInstancedMesh ? o.count : 1)]);
     });
     list.sort((a, b) => a[1].id - b[1].id);
@@ -82,7 +94,7 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
   }
   function slice(limit) {
     const { k, list, x, y, z } = job;
-    point(SQUARES[k], x, y, z, spare % 2 * TILE, (spare >> 1) * TILE, TILE);
+    if (k > 2) point(SKY, x, y, z, SMALL + roof * ROOF, 2 * TILE, ROOF); else point(SQUARES[k], x, y, z, spare % 2 * TILE, (spare >> 1) * TILE, TILE);
     paint(() => {
       if (job.first) { renderer.clear(false, true, false); job.first = false; }
       for (let sum = 0; list.length && sum < limit;) {
@@ -92,7 +104,8 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
       }
     });
     if (list.length) return;
-    [e[k * 4], e[k * 4 + 1], e[k * 4 + 2], e[k * 4 + 3], spare] = [x, y, z, spare, e[k * 4 + 3]];
+    if (k > 2) { roofAt.value.set(x, z, -y, roof ? -1 : 1); roof = 1 - roof; }
+    else [e[k * 4], e[k * 4 + 1], e[k * 4 + 2], e[k * 4 + 3], spare] = [x, y, z, spare, e[k * 4 + 3]];
     job = null;
   }
   let movers = [], turn = 0;
@@ -105,17 +118,18 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
     [e[13], e[14], e[15]] = [x, y, z];
   }
   function shadows(p, changed) { // changed: something came or went near the drone
-    if (changed) late[0] = late[1] = true;
+    if (changed) late[0] = late[1] = late[3] = true;
     if (!job) {
-      const due = SQUARES.map((s, k) => k >= quality.cascades || k === 0 && p[1] - World.floor(p[0], p[2]) > 40 ? 0 : Math.max(Math.hypot(p[0] - at[k].x, p[1] - at[k].y, p[2] - at[k].z) / s.step, late[k] ? 1.01 : 0)), most = Math.max(...due);
+      const due = [...SQUARES, SKY].map((s, k) => (k > 2 ? !knob.x : k >= quality.cascades) || k % 3 === 0 && p[1] - World.floor(p[0], p[2]) > 40 ? 0 : Math.max(Math.hypot(p[0] - at[k].x, p[1] - at[k].y, p[2] - at[k].z) / s.step, late[k] ? 1.01 : 0)), most = Math.max(...due);
       if (most > 1) begins(due.indexOf(most), p);
     }
     if (job) slice(SLICE);
     live(p);
+    roofAt.value.w = Math.sign(roofAt.value.w) * Math.max(knob.x, 1e-6);
   }
 
   // ---- Relief: which way the surface leans, how rough it is and how high, from the same photo scans; loaded after the picture is up ----
-  const DEPTH = { brick: 0.014, asphalt: 0.01, pavement: 0.012, stone: 0.035, roof: 0.05, rock: 0.09, grass: 0, sand: 0, bark: 0, dirt: 0, forest: 0 }, KINDS = Object.keys(DEPTH), PX = 1024, LEVELS = Math.log2(PX) + 1; // metres
+  const DEPTH = { brick: 0.014, asphalt: 0.01, pavement: 0.012, stone: 0.035, roof: 0.05, rock: 0.09, grass: 0, sand: 0, bark: 0, dirt: 0, forest: 0, snow: 0 }, KINDS = Object.keys(DEPTH), PX = 1024, LEVELS = Math.log2(PX) + 1; // metres
   const cut = LAYERS.concat('gloss', 'mirror').map(name => new THREE.Vector3(Math.max(0, KINDS.indexOf(name)), 0, DEPTH[name] ?? 0)); // place in the array, loaded 0..1, depth
   const carving = new THREE.DataArrayTexture(null, PX, PX, KINDS.length), stones = gl.createTexture(), pieces = [];
   renderer.state.bindTexture(gl.TEXTURE_2D_ARRAY, stones);
@@ -124,6 +138,14 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
   const sharp = gl.getExtension('EXT_texture_filter_anisotropic');
   if (sharp) gl.texParameterf(gl.TEXTURE_2D_ARRAY, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 4);
   Object.assign(renderer.properties.get(carving), { __webglTexture: stones, __webglInit: true });
+  // A photo and all its smaller sizes go to the graphics card in strips of half a megabyte: a whole one would hold up the picture
+  const smaller = mean => `for (let s = levels[0].length ** .5 / 4; s >= 1; s /= 2) { const a = levels.at(-1), b = new Uint8ClampedArray(s * s * 4), w = s * 8; for (let y = 0, i = 0; y < s; y++) for (let x = 0; x < s; x++) for (let k = 0; k < 4; k++, i++) { const j = y * 2 * w + x * 8 + k, p = a[j], q = a[j + 4], r = a[j + w], t = a[j + w + 4]; b[i] = ${mean}; } levels.push(b); }`;
+  const strips = (levels, slot) => levels.flatMap((a, level) => { const size = PX >> level, rows = Math.min(size, Math.ceil(131072 / size)); return Array.from({ length: size / rows }, (_, k) => [level, k * rows, slot, size, rows, a.subarray(k * rows * size * 4, (k + 1) * rows * size * 4)]); });
+  function put(texture, [level, y, slot, size, rows, bytes]) {
+    renderer.state.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    for (const [k, v] of [[gl.UNPACK_FLIP_Y_WEBGL, false], [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [gl.UNPACK_ALIGNMENT, 4]]) gl.pixelStorei(k, v);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, y, slot, size, rows, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length));
+  }
   // Three photos become one: red and green lean, blue rough (its mean is the middle), alpha high. In a worker, with all smaller sizes, so the game never waits.
   const packer = `const c = new OffscreenCanvas(${PX}, ${PX}).getContext('2d', { willReadFrequently: true });
     onmessage = async ({ data }) => { try {
@@ -133,17 +155,16 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
       for (let s = 0; (s += count[lo]) < all * .02;) lo++; for (let s = 0; (s += count[hi]) < all * .02;) hi--;
       const levels = [new Uint8ClampedArray(n.length)];
       for (let i = 0, a = levels[0]; i < n.length; i += 4) { a[i] = n[i]; a[i + 1] = 255 - n[i + 1]; a[i + 2] = 128 + r[i] - mean; a[i + 3] = (h[i] - lo) / Math.max(1, hi - lo) * 255; }
-      for (let s = ${PX} / 2; s; s >>= 1) { const a = levels.at(-1), b = new Uint8ClampedArray(s * s * 4), w = s * 8; for (let y = 0, i = 0; y < s; y++) for (let x = 0; x < s; x++) for (let k = 0; k < 4; k++, i++) { const j = y * 2 * w + x * 8 + k; b[i] = (a[j] + a[j + 4] + a[j + w] + a[j + w + 4]) / 4; } levels.push(b); }
+      ${smaller('(p + q + r + t) / 4')}
       postMessage(levels, levels.map(l => l.buffer));
     } catch { postMessage(null); } };`;
   let worker, queue = null;
   function fetchNext() {
     const kind = queue.shift();
     if (!kind) return worker.terminate();
-    worker.onmessage = ({ data }) => { // big ones in strips of half a megabyte
+    worker.onmessage = ({ data }) => {
       const layer = LAYERS.indexOf(kind), slot = cut[layer].x;
-      data?.forEach((a, level) => { const size = PX >> level, rows = Math.min(size, Math.ceil(131072 / size)); for (let y = 0; y < size; y += rows) pieces.push([level, y, slot, size, rows, a.subarray(y * size * 4, (y + rows) * size * 4)]); });
-      if (data) pieces.push(cut[layer]);
+      if (data) pieces.push(...strips(data, slot), cut[layer]);
       fetchNext();
     };
     const name = photoOf[kind], url = `https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/${name}/${name}_`;
@@ -156,10 +177,7 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
     const piece = pieces.shift();
     if (!piece) return;
     if (piece.isVector3) { piece.y = 0.001; return; }
-    const [level, y, slot, size, rows, bytes] = piece;
-    renderer.state.bindTexture(gl.TEXTURE_2D_ARRAY, stones);
-    for (const [k, v] of [[gl.UNPACK_FLIP_Y_WEBGL, false], [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [gl.UNPACK_ALIGNMENT, 4]]) gl.pixelStorei(k, v);
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, y, slot, size, rows, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length));
+    put(stones, piece);
   }
 
   // ---- Mirrors: a small cube picture around the drone. Not the real scene (too many pieces) but a simple town: sky, ground, buildings with windows, trees ----
@@ -206,7 +224,7 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
   }
 
   // ---- Pieces of shader for graphics.js ----
-  const uniforms = { knob: { value: knob }, cut: { value: cut }, carving: { value: carving }, around, aroundAt };
+  const uniforms = { roofAt, knob: { value: knob }, cut: { value: cut }, carving: { value: carving }, around, aroundAt };
   const PARS = '#include <clipping_planes_pars_fragment>', seen = `uniform vec4 knob; uniform samplerCube around; uniform vec3 aroundAt;
     vec3 mirrored(vec3 n, float lod) { // a point sees what the drone sees, moved to where it stands
       vec3 r = inverseTransformDirection(reflect(-normalize(vViewPosition), n), viewMatrix), p = cameraPosition - (vec4(vViewPosition, 0.) * viewMatrix).xyz - aroundAt; float b = dot(p, r), c = dot(p, p), big = max(${glsl(FAR * FAR)}, c * 2.);
@@ -244,6 +262,12 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
       reflectedLight.directSpecular += directLight.color * (pow(saturate(dot(normal, h)), 900.) * 30. * cover + pow(saturate(dot(normalize(normal + flake * .5), h)), 260.) * near * (.25 + vTint) * 2.);
       reflectedLight.indirectDiffuse *= 1. + flake.x * .5 * near; reflectedLight.directDiffuse *= 1. + flake.y * .5 * near;
     }`;
+  const frost = `if (vLayer == ${LAYERS.indexOf('snow')}) { // light wanders through snow: past the edge of the shade, out again blue, and towards the sun it glows
+      vec3 sun = directLight.color * material.diffuseColor * RECIPROCAL_PI; float facing = dot(normal, directLight.direction), behind = pow(saturate(-dot(geometryViewDir, directLight.direction)), 3.);
+      reflectedLight.directDiffuse += sun * vec3(.42, .62, .85) * ((saturate(facing * .65 + .35) - saturate(facing)) * 1.2 + behind * .5); reflectedLight.indirectDiffuse *= vec3(.94, 1.02, 1.16);
+      float size = exp2(ceil(log2(max(.004, away * .0018)))); vec2 cell = floor(vPlace.xz / size); vec3 grain = vec3(hash(cell), hash(cell + 17.3), hash(cell + 41.7)) - .5; // never smaller than a pixel
+      reflectedLight.directSpecular += directLight.color * pow(saturate(dot(normalize(normal + grain * 1.6), normalize(geometryViewDir + directLight.direction))), 400.) * 3. * knob.z * (1. - smoothstep(10., 30., away));
+    }`;
   const glow = `{ float through = knob.w * (pow(saturate(-dot(geometryViewDir, directLight.direction)), 4.) * 1.1 + .22 * saturate(-dot(normal, directLight.direction))); reflectedLight.directDiffuse += directLight.color * material.diffuseColor * vec3(.62, .72, .22) * through; }`; // the sun behind a leaf
   function mirrors(material) { // water: its own waves, the world around in them
     const build = material.onBeforeCompile;
@@ -254,6 +278,7 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
   }
 
   const quality = { // all may change while flying: only numbers for the shaders, nothing is compiled again
+    detail: 1, // down to a quarter: how much grass there is, and how far away small things, people and whole buildings are still drawn in full (graphics.js)
     get cascades() { return e[12]; }, set cascades(n) { e[12] = +n; }, // 3, or 2: no shadows beyond 90 m
   };
   ['parallax', 'reflections', 'flakes', 'glow'].forEach((name, i) => Object.defineProperty(quality, name, { enumerable: true, get: () => knob.getComponent(i), set: v => { knob.setComponent(i, +v); } }));
@@ -276,7 +301,9 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
   }
   let frames = 0;
   function warm() { // in the first picture: what is hidden now, and the shadows
-    scene.traverse(o => { if (o.isMesh) for (const m of [o.material].flat()) if (!m.isShaderMaterial) add(m, o); });
+    const spray = [];
+    scene.traverse(o => { if (o.isPoints) spray.push(o.clone()); if (o.isMesh) for (const m of [o.material].flat()) if (!m.isShaderMaterial) add(m, o); });
+    for (const o of spray) { o.visible = true; o.frustumCulled = false; samples.add(o); }
     paint(() => { for (const material of [thick, ...leafy.values()]) { stage.children = [...samples.children]; stage.overrideMaterial = material; renderer.render(stage, lens); } });
   }
   function tick(p, dt, changed) {
@@ -284,5 +311,5 @@ function newMaterials(THREE, World, { renderer, scene, SUN, NOISE }) {
     if (frames === 3) { scene.remove(samples); for (const m of samples.children) if (m.isBatchedMesh) m.dispose(); samples.clear(); }
     shadows(p, changed); if (town) mirror(p); carve(dt);
   }
-  return { quality, tick, surround, mirrors, uniforms, glsl: { PARS, pars, relief, shine, pane, coat, glow }, photos: list => { photoOf = list; }, wardrobe, shadowMap: { texture: depth }, shadowMatrix: where, _: { job: () => job, live, shadows, begins, slice, mirror, SQUARES, cut, pieces, get movers() { return movers; }, get town() { return town; }, target } };
+  return { quality, smaller, strips, put, tick, surround, mirrors, uniforms, glsl: { PARS, pars, relief, shine, pane, coat, frost, glow }, photos: list => { photoOf = list; }, wardrobe, shadowMap: { texture: depth }, shadowMatrix: where, _: { job: () => job, live, shadows, begins, slice, mirror, SQUARES, cut, pieces, get movers() { return movers; }, get town() { return town; }, target } };
 }
